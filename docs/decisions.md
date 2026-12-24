@@ -149,7 +149,7 @@ moteur dans d'autres langues que le français.
 
 - **XSS** : tout texte venu du visiteur (`$get`, `$post`, `$request`) est marqué, et la marque suit les
   copies, les assemblages et la session. L'afficher sans `htmlspecialchars` (ou `urlencode`) est une
-  **erreur**. Même principe prévu pour le SQL : un texte marqué ne pourra pas entrer dans une requête.
+  **erreur**. Même principe pour le SQL (D9).
   Limite : `htmlspecialchars` protège le texte et les attributs entre guillemets, pas l'intérieur
   d'un `<script>` ni un lien `javascript:` ; la politique CSP ci-dessous sert alors de second rempart.
 - **CSRF** : un formulaire envoyé depuis un autre site est refusé ; cookies `SameSite=Lax`.
@@ -176,5 +176,39 @@ Règle : ne jamais écrire notre propre cryptographie, utiliser des bibliothèqu
 - **Certificats** : leur signature reste classique, faute d'autorités publiques en délivrant de
   post-quantiques. À suivre (ML-DSA, FIPS 204).
 - **Identifiants de session** : 256 bits de hasard, hors de portée d'un ordinateur quantique.
-- **À venir** : mots de passe avec Argon2id ; chiffrement avec des clés de 256 bits ; le nom de
+- **À venir** : chiffrement avec des clés de 256 bits ; le nom de
   l'algorithme conservé avec chaque donnée, pour pouvoir en changer sans rien casser.
+
+## D9 — Base de données (2026-12-24)
+
+SQLite, sans installation ni configuration : un fichier `.webru/data.sqlite` dans le dossier du site,
+créé à la première requête et jamais servi (`--db` pour le placer ailleurs).
+
+```php
+$id = db_insert('INSERT INTO messages (texte) VALUES (?)', [$post['texte']])
+foreach db_query('SELECT * FROM messages WHERE auteur = :nom', ['nom' => $nom]) as $m { ... }
+$membre = db_first('SELECT * FROM membres WHERE id = ?', [$id]) or fail "Membre introuvable"
+$nombre = db_execute('DELETE FROM messages WHERE auteur = ?', [$nom])
+```
+
+- **Injection SQL impossible par oubli** : un texte SQL contenant une donnée du visiteur, ou un texte lu
+  dans la base, est une **erreur**. Ces données passent par `?` ou `:nom`.
+- **Les textes lus dans la base sont à échapper** comme ceux du visiteur : ils viennent souvent de lui.
+- **Un script = une transaction.** Si le script échoue, aucune de ses écritures n'est gardée. Pas de
+  `BEGIN` ni de `COMMIT` à écrire. Une écriture bloque celles des autres visiteurs jusqu'à la fin du
+  script : écrire le plus tard possible.
+- **Pas de `null`** : une colonne qui peut être vide donne toujours une `Option`, même remplie ; une
+  colonne `NOT NULL` donne directement la valeur.
+- **`db_migrate([...])`** construit et fait évoluer la base : chaque étape n'est exécutée qu'une fois. On
+  ajoute des étapes à la fin, on ne modifie ni n'enlève les anciennes.
+- Le moteur ne connaît que le trait `Database` : MySQL ou PostgreSQL pourront s'y ajouter. `rusqlite`
+  plutôt que `sqlx`, prévu au départ : l'interpréteur n'est pas asynchrone.
+
+## D10 — Mots de passe (2026-12-24)
+
+- `password_hash($mdp)` et `password_verify($mdp, $empreinte)`, comme en PHP, avec Argon2id.
+- `password_verify` accepte une `Option` : avec `None` (compte inconnu), il répond `false` dans le même
+  temps, pour ne pas révéler quels comptes existent.
+- Au plus 4 calculs à la fois, pour qu'une rafale de connexions ne sature pas la mémoire. Pas encore de
+  blocage après plusieurs échecs.
+- `random_token()` : 256 bits de hasard, pour un lien de réinitialisation par exemple.

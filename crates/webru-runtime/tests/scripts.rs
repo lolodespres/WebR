@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use webru_runtime::{Data, Key, Request, RuntimeError, Text};
+use webru_runtime::{Data, Key, NoDatabase, Request, RuntimeError, Text};
 
 fn run(source: &str) -> (String, Result<(), RuntimeError>) {
     let program = webru_parser::parse(source).expect("erreur de syntaxe dans le test");
@@ -274,7 +274,7 @@ fn imbrication_de_valeurs() {
 
 fn handle(source: &str, request: &Request) -> Result<webru_runtime::Response, RuntimeError> {
     let program = webru_parser::parse(source).unwrap();
-    webru_runtime::handle(&program, request, &mut Vec::new())
+    webru_runtime::handle(&program, request, &mut NoDatabase, &mut Vec::new())
 }
 
 #[test]
@@ -358,4 +358,19 @@ fn donnees_du_visiteur_echappees() {
         ..Request::default()
     };
     assert!(handle("echo $session['nom']", &next).is_err());
+}
+
+#[test]
+fn mots_de_passe() {
+    check(
+        "$h = password_hash('secret é')
+        echo strpos($h, '$argon2id$') ?? 9, password_verify('secret é', $h), password_verify('autre', $h)
+        echo password_verify('x', None), password_verify('secret é', Some($h))",
+        "0truefalsefalsetrue",
+    );
+    check_error("password_verify('a', 'pas un hash')", "password_hash");
+    check(
+        "echo strlen(random_token()), random_token() == random_token()",
+        "64false",
+    );
 }

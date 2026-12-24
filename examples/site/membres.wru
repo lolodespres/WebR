@@ -1,0 +1,80 @@
+// Inscription, connexion et déconnexion
+
+db_migrate([
+    'CREATE TABLE messages (id INTEGER PRIMARY KEY, auteur TEXT NOT NULL, texte TEXT NOT NULL) STRICT',
+    'CREATE TABLE membres (id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL) STRICT',
+])
+
+fn inscrire(string $nom, string $motDePasse): string {
+    if $nom == '' || strlen($motDePasse) < 12 {
+        return 'Il faut un nom, et un mot de passe de 12 caractères au moins.'
+    }
+    // Seule l'empreinte est conservée, jamais le mot de passe
+    db_insert('INSERT INTO membres (nom, mot_de_passe) VALUES (?, ?)', [$nom, password_hash($motDePasse)])
+    ouvrirSession($nom)
+    return ''
+} catch $e {
+    return 'Inscription impossible : ce nom est peut-être déjà pris.'
+}
+
+fn connecter(string $nom, string $motDePasse): string {
+    $empreinte = None
+    foreach db_query('SELECT mot_de_passe FROM membres WHERE nom = ?', [$nom]) as $membre {
+        $empreinte = Some($membre['mot_de_passe'])
+    }
+    // Accepte None : la réponse prend le même temps, que le compte existe ou non
+    if !password_verify($motDePasse, $empreinte) {
+        return 'Nom ou mot de passe incorrect.'
+    }
+    ouvrirSession($nom)
+    return ''
+}
+
+fn ouvrirSession(string $nom) {
+    $session['nom'] = $nom
+    // Nouvel identifiant : un ancien, volé avant la connexion, ne sert plus à rien
+    session_regenerate()
+}
+
+$erreur = ''
+if $request['method'] == 'POST' {
+    $action = $post['action'] ?? ''
+    $nom = trim($post['nom'] ?? '')
+    $motDePasse = $post['mot_de_passe'] ?? ''
+    if $action == 'inscrire' {
+        $erreur = inscrire($nom, $motDePasse)
+    } elseif $action == 'connecter' {
+        $erreur = connecter($nom, $motDePasse)
+    } else {
+        $session = []
+    }
+    if $erreur == '' {
+        redirect('/')
+        return
+    }
+}
+
+if array_key_exists('nom', $session) {
+    $contenu = "<form method='post'><button name='action' value='quitter'>Se déconnecter</button></form>"
+} else {
+    $contenu = "<form method='post'>
+        <p><label>Nom <input name='nom' required></label></p>
+        <p><label>Mot de passe <input name='mot_de_passe' type='password' required></label></p>
+        <button name='action' value='connecter'>Se connecter</button>
+        <button name='action' value='inscrire'>S'inscrire</button>
+    </form>"
+}
+
+echo "<!DOCTYPE html>
+<html lang='fr'>
+<head>
+    <title>Espace membres</title>
+    <link rel='stylesheet' href='/style.css'>
+</head>
+<body>
+    <h1>Espace membres</h1>
+    <p>$erreur</p>
+    $contenu
+    <p><a href='/'>Retour au livre d'or</a></p>
+</body>
+</html>"

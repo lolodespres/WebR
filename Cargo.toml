@@ -11,3 +11,10 @@ publish = false
 # Aucun code `unsafe` dans webRu : le compilateur garantit la sûreté mémoire du moteur.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Argon2 fait exprès un calcul lourd : sans optimisation, il serait trop lent en développement.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

@@ -26,6 +26,8 @@ pub use tls::tls_config;
 pub struct Config {
     /// Le dossier des scripts.
     pub root: PathBuf,
+    /// Fichier SQLite ; par défaut `.webru/data.sqlite` dans `root`.
+    pub database: Option<PathBuf>,
     pub address: SocketAddr,
     /// En production, le visiteur ne voit jamais le détail d'une erreur.
     pub production: bool,

@@ -18,6 +18,7 @@ use webru_parser::ast::*;
 
 use crate::array::{Array, Key};
 use crate::builtins;
+use crate::database::{Database, NoDatabase};
 use crate::error::RuntimeError;
 use crate::request::{Request, Response, session_data};
 use crate::text::Text;
@@ -35,15 +36,17 @@ const CLOCK_INTERVAL: u32 = 1024;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
-/// Exécute un script hors du web ; `echo` écrit dans `output`.
+/// Exécute un script hors du web, sans base de données ; `echo` écrit dans `output`.
 pub fn run(program: &Program, output: &mut (dyn Write + Send)) -> Result<()> {
-    handle(program, &Request::default(), output).map(|_| ())
+    handle(program, &Request::default(), &mut NoDatabase, output).map(|_| ())
 }
 
-/// Exécute un script pour répondre à une requête ; `echo` écrit dans `output`.
+/// Exécute un script pour répondre à une requête ; `echo` écrit dans `output`. Les écritures dans
+/// `database` ne sont validées que si tout le script réussit.
 pub fn handle(
     program: &Program,
     request: &Request,
+    database: &mut dyn Database,
     output: &mut (dyn Write + Send),
 ) -> Result<Response> {
     let start = Span { line: 1, col: 1 };
@@ -53,7 +56,7 @@ pub fn handle(
         let handle = thread::Builder::new()
             .stack_size(STACK_SIZE)
             .spawn_scoped(scope, || {
-                Interpreter::new(program, request, output)?.script(program)
+                Interpreter::new(program, request, database, output)?.script(program)
             })
             .map_err(|err| RuntimeError::new(start, format!("démarrage impossible : {err}")))?;
         handle
@@ -89,6 +92,7 @@ struct Interpreter<'p, 'o> {
     depth: usize,
     output: &'o mut (dyn Write + Send),
     response: Response,
+    database: &'o mut dyn Database,
     html: bool,
     /// Heure limite, et la durée correspondante pour le message.
     deadline: Option<(Instant, Duration)>,
@@ -100,6 +104,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
     fn new(
         program: &'p Program,
         request: &Request,
+        database: &'o mut dyn Database,
         output: &'o mut (dyn Write + Send),
     ) -> Result<Self> {
         let mut functions = HashMap::new();
@@ -123,6 +128,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
             depth: 0,
             output,
             response: Response::default(),
+            database,
             html: request.html,
             deadline: request
                 .time_limit
@@ -134,9 +140,11 @@ impl<'p, 'o> Interpreter<'p, 'o> {
 
     fn script(mut self, program: &'p Program) -> Result<Response> {
         self.block(&program.body)?;
+        let failed = |message| RuntimeError::new(Span { line: 1, col: 1 }, message);
         // `$session` est la première superglobale.
-        self.response.session = session_data(&self.arena[0])
-            .map_err(|message| RuntimeError::new(Span { line: 1, col: 1 }, message))?;
+        self.response.session = session_data(&self.arena[0]).map_err(failed)?;
+        // En tout dernier : plus rien ne peut échouer dans le script après la validation.
+        self.database.commit().map_err(failed)?;
         Ok(self.response)
     }
 
@@ -572,7 +580,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
             if !builtins::exists(name) {
                 return error(span, unknown_function(name));
             }
-            return builtins::call(name, &args, &mut self.response)
+            return builtins::call(name, &args, &mut self.response, self.database)
                 .map_err(|message| RuntimeError::new(span, message));
         };
         let required = function.params.iter().filter(|p| p.default.is_none());

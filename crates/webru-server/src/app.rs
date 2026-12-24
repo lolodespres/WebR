@@ -14,6 +14,7 @@ use axum::response::Response;
 use tokio::sync::Semaphore;
 use webru_parser::{Program, Span, decode_source, format_error};
 use webru_runtime::{Request as ScriptRequest, SessionData};
+use webru_sqlite::SqliteDatabase;
 
 use crate::Config;
 use crate::input::{Resource, parse_form, parse_path, resolve};
@@ -42,6 +43,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 5] = [
 
 struct App {
     root: PathBuf,
+    database: PathBuf,
     production: bool,
     /// Cookies réservés au HTTPS.
     secure: bool,
@@ -67,6 +69,10 @@ pub fn router(config: &Config, store: impl SessionStore) -> Result<Router, Strin
             )
         })?;
     let app = App {
+        database: config
+            .database
+            .clone()
+            .unwrap_or_else(|| SqliteDatabase::default_path(&root)),
         root,
         production: config.production,
         secure: config.production || config.tls.is_some(),
@@ -252,18 +258,20 @@ impl App {
             id = Some(cookie.to_string());
         }
 
+        let mut database = SqliteDatabase::new(&self.database, Some(SCRIPT_TIMEOUT));
         let mut output = Vec::new();
         // En cas d'erreur, ni page à moitié écrite ni session à moitié modifiée.
-        let result = webru_runtime::handle(&program, &request, &mut output).map_err(|err| {
-            let mut details = describe(&name, &source, err.span, &err.message);
-            let mut cause = err.cause;
-            while let Some(err) = cause {
-                details.push_str("cause : ");
-                details.push_str(&describe(&name, &source, err.span, &err.message));
-                cause = err.cause;
-            }
-            details
-        })?;
+        let result = webru_runtime::handle(&program, &request, &mut database, &mut output)
+            .map_err(|err| {
+                let mut details = describe(&name, &source, err.span, &err.message);
+                let mut cause = err.cause;
+                while let Some(err) = cause {
+                    details.push_str("cause : ");
+                    details.push_str(&describe(&name, &source, err.span, &err.message));
+                    cause = err.cause;
+                }
+                details
+            })?;
 
         let status =
             StatusCode::from_u16(result.status).map_err(|err| format!("code HTTP : {err}"))?;

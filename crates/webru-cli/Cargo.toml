@@ -14,6 +14,7 @@ webru-lexer = { path = "../webru-lexer" }
 webru-parser = { path = "../webru-parser" }
 webru-server = { path = "../webru-server" }
 webru-runtime = { path = "../webru-runtime" }
+webru-sqlite = { path = "../webru-sqlite" }
 
 [lints]
 workspace = true

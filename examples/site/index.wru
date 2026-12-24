@@ -1,32 +1,33 @@
-// Un petit livre d'or : `cargo webru serve examples/site`, puis http://127.0.0.1:8000
+// Un livre d'or partagé : `cargo webru serve examples/site`, puis http://127.0.0.1:8000
 
-fn afficherMessages(array $messages): string {
-    if count($messages) == 0 {
-        return "<p>Aucun message pour l'instant.</p>"
-    }
-    $html = "<ul>"
-    foreach $messages as $message {
-        // Sans `htmlspecialchars`, webRu refuserait d'afficher ce texte venu du visiteur
-        $html .= "<li>" . htmlspecialchars($message) . "</li>"
-    }
-    return $html . "</ul>"
-}
+// Les étapes de construction de la base, dans l'ordre. Pour la faire évoluer : ajouter une ligne à
+// la fin (les mêmes dans membres.wru), ne jamais modifier les précédentes.
+db_migrate([
+    'CREATE TABLE messages (id INTEGER PRIMARY KEY, auteur TEXT NOT NULL, texte TEXT NOT NULL) STRICT',
+    'CREATE TABLE membres (id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL) STRICT',
+])
+
+$auteur = $session['nom'] ?? 'Anonyme'
 
 if $request['method'] == 'POST' {
-    $message = trim($post['message'] ?? '')
-    if $message != '' {
-        $messages = $session['messages'] ?? []
-        $messages[] = $message
-        $session['messages'] = $messages
+    $texte = trim($post['message'] ?? '')
+    if $texte != '' {
+        // Les valeurs voyagent à part, à la place des `?` : aucune injection SQL possible
+        db_insert('INSERT INTO messages (auteur, texte) VALUES (?, ?)', [$auteur, $texte])
     }
     // Rediriger évite de renvoyer le formulaire en rechargeant la page
     redirect('/')
     return
 }
 
-$messages = afficherMessages($session['messages'] ?? [])
-$session['visites'] = ($session['visites'] ?? 0) + 1
+$liste = ''
+foreach db_query('SELECT auteur, texte FROM messages ORDER BY id DESC LIMIT 50') as $message {
+    // Sans `htmlspecialchars`, webRu refuserait d'afficher ces textes
+    $liste .= '<li><strong>' . htmlspecialchars($message['auteur']) . '</strong> : '
+    $liste .= htmlspecialchars($message['texte']) . '</li>'
+}
 
+$nom = htmlspecialchars($auteur)
 echo "<!DOCTYPE html>
 <html lang='fr'>
 <head>
@@ -35,11 +36,11 @@ echo "<!DOCTYPE html>
 </head>
 <body>
     <h1>Livre d'or</h1>
-    <p>Visite n° {$session['visites']}</p>
-    $messages
+    <p>Tu écris en tant que <strong>$nom</strong>. <a href='/membres'>Espace membres</a></p>
     <form method='post'>
         <input name='message' required autofocus>
         <button>Envoyer</button>
     </form>
+    <ul>$liste</ul>
 </body>
 </html>"

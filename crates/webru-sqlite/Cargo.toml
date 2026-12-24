@@ -1,0 +1,16 @@
+[package]
+name = "webru-sqlite"
+description = "Base de données SQLite pour webRu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled", "column_metadata", "hooks"] }
+webru-runtime = { path = "../webru-runtime" }
+
+[dev-dependencies]
+webru-parser = { path = "../webru-parser" }

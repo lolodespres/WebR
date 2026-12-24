@@ -6,54 +6,69 @@ use std::rc::Rc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::array::Array;
-use crate::request::Response;
+use crate::array::{Array, Key};
+use crate::database::{Database, Params, Row};
+use crate::password;
+use crate::request::{Response, array_from, to_data};
 use crate::text::Text;
 use crate::value::Value;
 
-/// (nom, nombre d'arguments)
-const NAMES: &[(&str, usize)] = &[
-    ("abs", 1),
-    ("array_key_exists", 2),
-    ("array_keys", 1),
-    ("array_values", 1),
-    ("count", 1),
-    ("explode", 2),
-    ("htmlspecialchars", 1),
-    ("http_status", 1),
-    ("implode", 2),
-    ("in_array", 2),
-    ("intdiv", 2),
-    ("redirect", 1),
-    ("round", 1),
-    ("session_regenerate", 0),
-    ("str_contains", 2),
-    ("str_replace", 3),
-    ("strlen", 1),
-    ("strpos", 2),
-    ("strtolower", 1),
-    ("strtoupper", 1),
-    ("substr", 3),
-    ("to_float", 1),
-    ("to_int", 1),
-    ("to_string", 1),
-    ("trim", 1),
-    ("type_of", 1),
-    ("urlencode", 1),
+/// (nom, nombre minimal et maximal d'arguments)
+const NAMES: &[(&str, usize, usize)] = &[
+    ("abs", 1, 1),
+    ("array_key_exists", 2, 2),
+    ("array_keys", 1, 1),
+    ("array_values", 1, 1),
+    ("count", 1, 1),
+    ("db_execute", 1, 2),
+    ("db_first", 1, 2),
+    ("db_insert", 1, 2),
+    ("db_migrate", 1, 1),
+    ("db_query", 1, 2),
+    ("explode", 2, 2),
+    ("htmlspecialchars", 1, 1),
+    ("http_status", 1, 1),
+    ("implode", 2, 2),
+    ("in_array", 2, 2),
+    ("intdiv", 2, 2),
+    ("password_hash", 1, 1),
+    ("password_verify", 2, 2),
+    ("random_token", 0, 0),
+    ("redirect", 1, 1),
+    ("round", 1, 1),
+    ("session_regenerate", 0, 0),
+    ("str_contains", 2, 2),
+    ("str_replace", 3, 3),
+    ("strlen", 1, 1),
+    ("strpos", 2, 2),
+    ("strtolower", 1, 1),
+    ("strtoupper", 1, 1),
+    ("substr", 3, 3),
+    ("to_float", 1, 1),
+    ("to_int", 1, 1),
+    ("to_string", 1, 1),
+    ("trim", 1, 1),
+    ("type_of", 1, 1),
+    ("urlencode", 1, 1),
 ];
 
 pub fn exists(name: &str) -> bool {
-    NAMES.iter().any(|(known, _)| *known == name)
+    NAMES.iter().any(|(known, _, _)| *known == name)
 }
 
 /// Appelle la fonction native `name`. À n'utiliser que si [`exists`] est vrai.
 /// `Ok(None)` : la fonction agit sur la réponse HTTP et ne renvoie rien.
-pub fn call(name: &str, args: &[Value], response: &mut Response) -> Result<Option<Value>, String> {
-    if let Some((_, expected)) = NAMES.iter().find(|(known, _)| *known == name)
-        && args.len() != *expected
+pub fn call(
+    name: &str,
+    args: &[Value],
+    response: &mut Response,
+    database: &mut dyn Database,
+) -> Result<Option<Value>, String> {
+    if let Some((_, min, max)) = NAMES.iter().find(|(known, _, _)| *known == name)
+        && !(min..=max).contains(&&args.len())
     {
         return Err(format!(
-            "`{name}` attend {expected} argument(s), reçu {}",
+            "`{name}` attend {max} argument(s), reçu {}",
             args.len()
         ));
     }
@@ -74,6 +89,35 @@ pub fn call(name: &str, args: &[Value], response: &mut Response) -> Result<Optio
             list(array.entries().iter().map(|(_, value)| value.clone()))
         }
         ("count", [Value::Array(array)]) => length(array.len()),
+        ("db_query", [Value::Str(sql), params @ ..]) => {
+            let rows = database.query(trusted_sql(sql)?, sql_params(params)?)?;
+            list(rows.into_iter().map(row_value))
+        }
+        ("db_first", [Value::Str(sql), params @ ..]) => {
+            let rows = database.query(trusted_sql(sql)?, sql_params(params)?)?;
+            option(rows.into_iter().next().map(row_value))
+        }
+        ("db_execute", [Value::Str(sql), params @ ..]) => Value::Int(
+            database
+                .execute(trusted_sql(sql)?, sql_params(params)?)?
+                .rows,
+        ),
+        ("db_insert", [Value::Str(sql), params @ ..]) => Value::Int(
+            database
+                .execute(trusted_sql(sql)?, sql_params(params)?)?
+                .last_id,
+        ),
+        ("db_migrate", [Value::Array(steps)]) => {
+            let mut texts = Vec::new();
+            for (_, step) in steps.entries() {
+                let Value::Str(step) = step else {
+                    return Err("`db_migrate` attend un tableau de textes SQL".to_string());
+                };
+                texts.push(trusted_sql(step)?.to_string());
+            }
+            database.migrate(&texts)?;
+            return Ok(None);
+        }
         ("explode", [Value::Str(separator), Value::Str(text)]) => {
             if separator.is_empty() {
                 return Err("`explode` : le séparateur est vide".to_string());
@@ -119,6 +163,28 @@ pub fn call(name: &str, args: &[Value], response: &mut Response) -> Result<Optio
         }
         ("intdiv", [Value::Int(a), Value::Int(b)]) => {
             Value::Int(a.checked_div(*b).ok_or("entier trop grand")?)
+        }
+        ("password_hash", [Value::Str(password)]) => Value::str(password::hash(password)?),
+        ("password_verify", [Value::Str(password), Value::Str(hash)]) => {
+            Value::Bool(password::verify(password, hash)?)
+        }
+        // `None` : le compte n'existe pas.
+        ("password_verify", [Value::Str(password), Value::Option(hash)]) => {
+            Value::Bool(match hash.as_deref() {
+                Some(Value::Str(hash)) => password::verify(password, hash)?,
+                Some(_) => return Err("`password_verify` attend une Option<string>".to_string()),
+                None => password::verify_nothing(password)?,
+            })
+        }
+        ("random_token", []) => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|err| format!("hasard indisponible : {err}"))?;
+            Value::str(
+                bytes
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+            )
         }
         ("redirect", [Value::Str(url)]) => {
             // Un retour à la ligne permettrait d'injecter d'autres en-têtes HTTP.
@@ -216,6 +282,37 @@ pub fn call(name: &str, args: &[Value], response: &mut Response) -> Result<Optio
     }))
 }
 
+/// Une donnée du visiteur dans le SQL lui-même permettrait de changer le sens de la requête.
+fn trusted_sql(sql: &Text) -> Result<&str, String> {
+    if sql.is_untrusted() {
+        return Err(
+            "cette requête SQL contient des données du visiteur : mets `?` à leur place, et donne-les dans le tableau de valeurs"
+                .to_string(),
+        );
+    }
+    Ok(sql)
+}
+
+fn sql_params(args: &[Value]) -> Result<Params, String> {
+    match args {
+        [] => Ok(Params::new()),
+        [Value::Array(params)] => params
+            .entries()
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), to_data(value)?)))
+            .collect(),
+        _ => Err("les valeurs d'une requête se donnent dans un tableau".to_string()),
+    }
+}
+
+fn row_value(row: Row) -> Value {
+    let items: Vec<_> = row
+        .into_iter()
+        .map(|(name, value)| (Key::Str(Text::trusted(name)), value))
+        .collect();
+    array_from(&items)
+}
+
 fn list(values: impl Iterator<Item = Value>) -> Value {
     Value::array(values.collect::<Array>())
 }
@@ -236,7 +333,7 @@ mod tests {
     #[test]
     fn fonctions_natives_toutes_implementees() {
         let source = include_str!("builtins.rs");
-        for (name, _) in NAMES {
+        for (name, _, _) in NAMES {
             assert!(
                 source.contains(&format!("(\"{name}\", [")),
                 "`{name}` est déclarée mais pas implémentée"

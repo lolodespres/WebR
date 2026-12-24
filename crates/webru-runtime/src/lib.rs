@@ -11,13 +11,16 @@
 
 mod array;
 mod builtins;
+mod database;
 mod error;
 mod interpreter;
+mod password;
 mod request;
 mod text;
 mod value;
 
 pub use array::Key;
+pub use database::{Change, Database, NoDatabase, Params, Row};
 pub use error::RuntimeError;
 pub use interpreter::{handle, run};
 pub use request::{Data, Request, Response, SessionData};

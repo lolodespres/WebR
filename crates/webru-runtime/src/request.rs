@@ -89,7 +89,7 @@ impl Request {
     }
 }
 
-fn array_from(items: &[(Key, Data)]) -> Value {
+pub(crate) fn array_from(items: &[(Key, Data)]) -> Value {
     let mut array = Array::new();
     for (key, data) in items {
         array.insert(key.clone(), Value::from(data));
@@ -120,7 +120,7 @@ pub(crate) fn session_data(session: &Value) -> Result<SessionData, String> {
     }
 }
 
-fn to_data(value: &Value) -> Result<Data, String> {
+pub(crate) fn to_data(value: &Value) -> Result<Data, String> {
     Ok(match value {
         Value::Int(value) => Data::Int(*value),
         Value::Float(value) => Data::Float(*value),
@@ -137,7 +137,7 @@ fn to_data(value: &Value) -> Result<Data, String> {
         Value::Option(Some(value)) => Data::Option(Some(Box::new(to_data(value)?))),
         Value::Function(name) => {
             return Err(format!(
-                "`$session` ne peut pas contenir de fonction (`{name}`)"
+                "une fonction (`{name}`) ne peut être ni conservée ni envoyée à la base"
             ));
         }
     })

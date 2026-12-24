@@ -24,6 +24,7 @@ fn site(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
 fn app(root: &Path, production: bool) -> axum::Router {
     let config = Config {
         root: root.to_path_buf(),
+        database: None,
         address: "127.0.0.1:0".parse().unwrap(),
         production,
         tls: None,
@@ -214,6 +215,7 @@ async fn erreurs_selon_le_mode() {
 fn developpement_reserve_a_cette_machine() {
     let config = Config {
         root: site("local", &[]),
+        database: None,
         address: "0.0.0.0:0".parse().unwrap(),
         production: false,
         tls: None,
@@ -237,6 +239,7 @@ fn https_post_quantique() {
     };
     let config = Config {
         root,
+        database: None,
         address,
         production: true,
         tls: Some((cert, key)),
@@ -273,5 +276,51 @@ fn https_post_quantique() {
     assert_eq!(
         stream.conn.protocol_version(),
         Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn base_de_donnees() {
+    let script = "db_migrate(['CREATE TABLE messages (id INTEGER PRIMARY KEY, texte TEXT NOT NULL) STRICT'])
+        if $request['method'] == 'POST' {
+            db_insert('INSERT INTO messages (texte) VALUES (?)', [$post['texte']])
+            if $post['texte'] == 'erreur' { echo 1 / 0 }
+        }
+        foreach db_query('SELECT texte FROM messages ORDER BY id') as $m { echo htmlspecialchars($m['texte']), '|' }";
+    let files: &[(&str, &[u8])] = &[
+        ("index.wru", script.as_bytes()),
+        (
+            "faille.wru",
+            b"db_query(\"SELECT * FROM messages WHERE texte = '{$get['q']}'\")",
+        ),
+        (
+            "brut.wru",
+            b"echo db_query('SELECT texte FROM messages')[0]['texte']",
+        ),
+    ];
+    let app = app(&site("base", files), false);
+    let attack = "texte=x%27%29%3B+DROP+TABLE+messages%3B--";
+    assert_eq!(
+        send(&app, post(attack, &[])).await.1,
+        "x&#039;); DROP TABLE messages;--|"
+    );
+    // Le script échoue après l'ajout : rien ne reste.
+    assert_eq!(send(&app, post("texte=erreur", &[])).await.0.status(), 500);
+    assert!(!send(&app, get("/", "")).await.1.contains("erreur"));
+    let (_, body) = send(&app, get("/faille?q=a", "")).await;
+    assert!(body.contains("données du visiteur"), "{body}");
+    let (_, body) = send(&app, get("/brut", "")).await;
+    assert!(body.contains("htmlspecialchars"), "{body}");
+    // Écritures simultanées : aucune perdue.
+    let requests: Vec<_> = (0..20)
+        .map(|_| tokio::spawn(app.clone().oneshot(post("texte=ok", &[]))))
+        .collect();
+    for request in requests {
+        assert_eq!(request.await.unwrap().unwrap().status(), 200);
+    }
+    assert_eq!(send(&app, get("/", "")).await.1.matches("ok|").count(), 20);
+    assert_eq!(
+        send(&app, get("/.webru/data.sqlite", "")).await.0.status(),
+        404
     );
 }

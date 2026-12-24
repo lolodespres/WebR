@@ -17,6 +17,8 @@ Projet personnel et fil rouge pour apprendre Rust. Vision complète :
 | Parser (AST) | fait |
 | Interpréteur v0.1 | fait |
 | Intégration web (`axum`, `$session`, HTTPS post-quantique) | fait |
+| Base de données SQLite, mots de passe | fait |
+| Partage de code entre pages | à faire |
 | Classes, vérification des types avant exécution | à faire |
 | Bibliothèque standard, éditions | à faire |
 
@@ -28,6 +30,7 @@ crates/
   webru-parser/    jetons -> AST
   webru-runtime/   exécution de l'AST, arène mémoire, sessions
   webru-server/    serveur HTTP(S), sessions, protections
+  webru-sqlite/    base de données SQLite
   webru-cli/       la commande `webru`
 docs/              cahier des charges, décisions de conception
 examples/          scripts webRu (.wru)

@@ -10,10 +10,12 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use webru_parser::{Span, decode_source, format_error};
 use webru_server::Config;
+use webru_sqlite::SqliteDatabase;
 
 const USAGE: &str = "usage :
   webru run <fichier.wru>       exécute un script
@@ -21,6 +23,7 @@ const USAGE: &str = "usage :
   webru tokens <fichier.wru>    affiche les jetons
   webru serve <dossier>         sert un site
       --address <ip:port>       adresse d'écoute (127.0.0.1:8000)
+      --db <fichier>            base SQLite (<dossier>/.webru/data.sqlite)
       --debug                   montre les erreurs en détail (par défaut)
       --prod                    affiche seulement « Une erreur est survenue »
                                 (ou variable d'environnement WEBRU_MODE=prod)
@@ -88,6 +91,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
         Some("prod") => true,
         Some(other) => return Err(format!("WEBRU_MODE vaut `{other}` : debug ou prod attendu")),
     };
+    let mut database = None;
     let (mut cert, mut key) = (None, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -97,6 +101,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
                 .ok_or(format!("{arg} : valeur manquante"))
         };
         match arg.as_str() {
+            "--db" => database = Some(value()?.into()),
             "--address" => address = value()?,
             "--debug" => production = false,
             "--prod" => production = true,
@@ -117,6 +122,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
         address: address
             .parse()
             .map_err(|_| format!("adresse invalide : {address} (exemple : 127.0.0.1:8000)"))?,
+        database,
         production,
         tls,
     })
@@ -128,7 +134,10 @@ fn run_script(path: &str, source: &str) -> ExitCode {
         Err(err) => return report_error(path, source, err.span, &err.message),
     };
     let mut output = BufWriter::new(io::stdout());
-    let result = webru_runtime::run(&program, &mut output);
+    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+    let mut database = SqliteDatabase::new(SqliteDatabase::default_path(folder), None);
+    let request = webru_runtime::Request::default();
+    let result = webru_runtime::handle(&program, &request, &mut database, &mut output);
     // Avant d'afficher une erreur : ce que le script a déjà écrit doit apparaître en premier.
     if let Err(err) = output.flush() {
         eprintln!("écriture impossible : {err}");

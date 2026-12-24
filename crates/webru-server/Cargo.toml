@@ -1,0 +1,26 @@
+[package]
+name = "webru-server"
+description = "Serveur HTTP(S) de webRu : requêtes, sessions, protections"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+axum-server = { version = "0.9.2", features = ["tls-rustls"] }
+getrandom = "0.4.4"
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+percent-encoding = "2.3.2"
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "time", "sync"] }
+unicode-normalization = "0.1.26"
+webru-parser = { path = "../webru-parser" }
+webru-runtime = { path = "../webru-runtime" }
+
+[dev-dependencies]
+rcgen = "0.14.12"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5.3", features = ["util"] }
+
+[lints]
+workspace = true

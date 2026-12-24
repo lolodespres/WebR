@@ -10,6 +10,9 @@
 
 pub mod ast;
 mod parser;
+mod source;
 
+pub use ast::Program;
 pub use parser::{ParseError, parse};
+pub use source::{decode_source, format_error};
 pub use webru_lexer::Span;

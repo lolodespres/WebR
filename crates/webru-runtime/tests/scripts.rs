@@ -1,6 +1,8 @@
 //! Tests de bout en bout : un script en entrée, sa sortie (ou son erreur) en résultat.
 
-use webru_runtime::RuntimeError;
+use std::time::Duration;
+
+use webru_runtime::{Data, Key, Request, RuntimeError, Text};
 
 fn run(source: &str) -> (String, Result<(), RuntimeError>) {
     let program = webru_parser::parse(source).expect("erreur de syntaxe dans le test");
@@ -241,4 +243,119 @@ fn fonctions_natives() {
     );
     check_error("strlen(1)", "(int)");
     check_error("strlen()", "attend 1");
+}
+
+#[test]
+fn textes_unicode() {
+    // Un drapeau et une famille : plusieurs codes Unicode, un seul caractère visible.
+    check("echo strlen('🇫🇷👨‍👩‍👧é')", "3");
+    check("echo strpos('🇫🇷x', 'x') ?? 9", "1");
+    check(
+        "echo strlen('你好世界'), substr('你好世界', 1, 2), strpos('你好', '好') ?? 9",
+        "4好世1",
+    );
+    check("echo substr('नमस्ते', 0, 2), substr('👨‍👩‍👧x', 0, 1)", "नम👨‍👩‍👧");
+    check(
+        "$名字 = '小明'\nfn 问候(string $谁): string { return \"你好，{$谁}！\" }\necho 问候($名字)",
+        "你好，小明！",
+    );
+    check("echo ['ключ' => 'مرحبا']['ключ']", "مرحبا");
+    check_error("substr('a', -1, 1)", "positifs");
+    check("echo urlencode('été & co')", "%C3%A9t%C3%A9%20%26%20co");
+}
+
+#[test]
+fn imbrication_de_valeurs() {
+    check_error("$a = []\nwhile true { $a = [$a] }", "imbriqués");
+    check_error("$a = None\nwhile true { $a = Some($a) }", "imbriqués");
+    check_error("$a = []\nwhile true { $a['x'] = $a }", "imbriqués");
+    check_error("$a = [[]]\nwhile true { $a[0]['x'] = $a }", "imbriqués");
+}
+
+fn handle(source: &str, request: &Request) -> Result<webru_runtime::Response, RuntimeError> {
+    let program = webru_parser::parse(source).unwrap();
+    webru_runtime::handle(&program, request, &mut Vec::new())
+}
+
+#[test]
+fn requete_session() {
+    let mut request = Request::default();
+    let source = "fn visite() { $session['n'] = ($session['n'] ?? 0) + 1 }\nvisite()";
+    for expected in 1..=2 {
+        request.session = handle(source, &request).unwrap().session;
+        let n = (Key::Str(Text::trusted("n")), Data::Int(expected));
+        assert_eq!(request.session, vec![n]);
+    }
+    let err = handle("$session['f'] = count(...)", &request).unwrap_err();
+    assert!(err.message.contains("fonction"));
+}
+
+#[test]
+fn requete_reponse() {
+    let request = Request::default();
+    let response = handle("redirect('/merci')", &request).unwrap();
+    assert_eq!(response.status, 303);
+    assert_eq!(response.location.as_deref(), Some("/merci"));
+    assert_eq!(handle("http_status(404)", &request).unwrap().status, 404);
+    assert!(handle("http_status(99)", &request).is_err());
+    assert!(handle("redirect(\"/a\\r\\nSet-Cookie: x\")", &request).is_err());
+}
+
+#[test]
+fn requete_duree_limitee() {
+    let request = Request {
+        time_limit: Some(Duration::from_millis(50)),
+        ..Request::default()
+    };
+    for source in [
+        "while true { }",
+        "fn f() { while true { } } catch $e { }\nwhile true { f() }",
+    ] {
+        let err = handle(source, &request).unwrap_err();
+        assert!(err.message.contains("trop long"), "{}", err.message);
+    }
+}
+
+#[test]
+fn donnees_du_visiteur_echappees() {
+    let request = Request {
+        get: vec![("nom".to_string(), "<script>".to_string())],
+        html: true,
+        ..Request::default()
+    };
+    for refused in [
+        "echo $get['nom']",
+        "echo \"Bonjour {$get['nom']}\"",
+        "echo 'a' . $get['nom']",
+        "$t = 'a'\n$t .= $get['nom']\necho $t",
+        "echo strtoupper(trim($get['nom']))",
+        "echo implode(',', array_values($get))",
+        "echo implode(',', explode('i', $get['nom']))",
+        "echo str_replace('a', $get['nom'], 'a')",
+        "foreach $get as $cle => $v { echo $cle }",
+        "$t = [$get['nom'] => 1]\necho implode('', array_keys($t))",
+        "echo $request['path']",
+        "fn f() { $x = $get[$get['nom']] } catch $e { echo $e['message'] }\nf()",
+        "redirect($get['nom'])",
+    ] {
+        let err = handle(refused, &request).expect_err(refused);
+        assert!(err.message.contains("visiteur"), "{refused} : {err}");
+    }
+    for accepted in [
+        "echo '<p>' . htmlspecialchars($get['nom']) . '</p>'",
+        "echo to_int($get['nom']) ?? 0, strlen($get['nom'])",
+        "redirect('/recherche?q=' . urlencode($get['nom']))",
+    ] {
+        assert!(handle(accepted, &request).is_ok(), "{accepted}");
+    }
+    // La marque survit au passage par la session.
+    let session = handle("$session['nom'] = $get['nom']", &request)
+        .unwrap()
+        .session;
+    let next = Request {
+        session,
+        html: true,
+        ..Request::default()
+    };
+    assert!(handle("echo $session['nom']", &next).is_err());
 }

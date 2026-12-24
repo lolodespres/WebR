@@ -158,6 +158,19 @@ impl Parser {
         Ok(name)
     }
 
+    /// Le nom d'une nouvelle variable : tout sauf une superglobale, qu'elle écraserait.
+    fn new_variable(&mut self) -> Result<String> {
+        let span = self.span();
+        let name = self.variable()?;
+        if SUPERGLOBALS.contains(&name.as_str()) {
+            return error(
+                span,
+                format!("`${name}` est réservé par webRu : choisis un autre nom"),
+            );
+        }
+        Ok(name)
+    }
+
     /// Exécute `parse` un niveau d'imbrication plus bas.
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth >= MAX_DEPTH {
@@ -223,7 +236,7 @@ impl Parser {
         while !self.eat(&TokenKind::RParen) {
             let param_span = self.span();
             let ty = self.ty()?;
-            let name = self.variable()?;
+            let name = self.new_variable()?;
             if params.iter().any(|p| p.name == name) {
                 return error(param_span, format!("paramètre `${name}` en double"));
             }
@@ -259,7 +272,7 @@ impl Parser {
         }
         let catch = if self.is_word(0, "catch") {
             self.advance();
-            let variable = self.variable()?;
+            let variable = self.new_variable()?;
             let body = self.block()?;
             Some(Catch { variable, body })
         } else {
@@ -450,11 +463,11 @@ impl Parser {
             array = self.expr()?;
         }
         self.expect(&TokenKind::As)?;
-        let mut value = self.variable()?;
+        let mut value = self.new_variable()?;
         let mut key = None;
         if self.eat(&TokenKind::FatArrow) {
             key = Some(value);
-            value = self.variable()?;
+            value = self.new_variable()?;
         }
         if parens {
             self.expect(&TokenKind::RParen)?;
@@ -847,6 +860,13 @@ mod tests {
         assert!(message("fn f(): int { return }").contains("renvoyer"));
         assert!(message("fn f(truc $a) { }").contains("type inconnu"));
         assert!(message("if true { fn f() { } }").contains("premier niveau"));
+    }
+
+    #[test]
+    fn superglobales_reservees() {
+        assert!(message("fn f(array $session) { }").contains("réservé"));
+        assert!(message("foreach [1] as $get { }").contains("réservé"));
+        assert!(parse("$session['a'] = 1").is_ok());
     }
 
     #[test]

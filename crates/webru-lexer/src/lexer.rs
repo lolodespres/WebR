@@ -38,14 +38,33 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     Lexer::new(source, Span { line: 1, col: 1 }).run()
 }
 
+// Les deux règles suivantes viennent de la norme Unicode (UAX 31) : un nom peut s'écrire dans
+// toutes les langues. « Est une lettre » ne suffirait pas : en hindi ou en thaï, les voyelles
+// peuvent être des signes combinés à la consonne, et le nom serait coupé au milieu.
+
 /// Peut commencer un nom (de variable, de fonction…) : lettre ou `_`.
 fn is_ident_start(c: char) -> bool {
-    c == '_' || c.is_alphabetic()
+    c == '_' || unicode_ident::is_xid_start(c)
 }
 
-/// Peut continuer un nom : lettre, chiffre ou `_`.
+/// Peut continuer un nom : lettre, signe combiné, chiffre ou `_`.
 fn is_ident_continue(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    c == '_' || unicode_ident::is_xid_continue(c)
+}
+
+/// Explique un caractère refusé quand il ressemble à un autre ou ne se voit pas.
+fn describe_unexpected(c: char) -> String {
+    let code = u32::from(c);
+    // Ponctuation « pleine chasse » des claviers chinois et japonais : même ordre que l'ASCII.
+    if let 0xFF01..=0xFF5E = code
+        && let Some(ascii) = char::from_u32(code - 0xFEE0)
+    {
+        return format!("`{c}` est un caractère pleine chasse : utilise `{ascii}`");
+    }
+    if c.is_whitespace() || matches!(code, 0x200B..=0x200F | 0x2060 | 0xFEFF) {
+        return format!("espace spéciale ou caractère invisible (U+{code:04X}) : supprime-le");
+    }
+    format!("caractère inattendu : `{c}`")
 }
 
 struct Lexer {
@@ -281,6 +300,7 @@ impl Lexer {
                     Some('t') => text.push('\t'),
                     Some('r') => text.push('\r'),
                     Some(c @ ('\\' | '"' | '$' | '{')) => text.push(c),
+                    Some('u') if self.peek() == Some('{') => text.push(self.read_unicode_escape()?),
                     // Échappement inconnu : on garde tel quel, comme PHP.
                     Some(c) => {
                         text.push('\\');
@@ -312,6 +332,22 @@ impl Lexer {
             parts.push(StrPart::Lit(text));
         }
         Ok(TokenKind::Str(parts))
+    }
+
+    /// `\u{1F600}` : un caractère par son code Unicode. Le `\u` a déjà été consommé.
+    fn read_unicode_escape(&mut self) -> Result<char, LexError> {
+        let span = self.span();
+        self.advance(); // le `{`
+        let mut code = String::new();
+        while let Some(c) = self.peek().filter(char::is_ascii_hexdigit) {
+            code.push(c);
+            self.advance();
+        }
+        let value = u32::from_str_radix(&code, 16).ok().and_then(char::from_u32);
+        match value {
+            Some(c) if self.eat('}') => Ok(c),
+            _ => self.error(span, "code Unicode invalide (exemple : `\\u{1F600}`)"),
+        }
     }
 
     /// Lit le code d'une interpolation `{$...}` jusqu'à l'accolade fermante
@@ -481,7 +517,7 @@ impl Lexer {
                     "pas de point-virgule en webRu : le retour à la ligne termine l'instruction",
                 );
             }
-            _ => return self.error(span, format!("caractère inattendu : `{c}`")),
+            _ => return self.error(span, describe_unexpected(c)),
         };
         Ok(kind)
     }
@@ -522,6 +558,39 @@ mod tests {
         assert_eq!(kinds("$_x1"), vec![var("_x1"), K::Eof]);
         assert_eq!(kinds("$visité"), vec![var("visité"), K::Eof]);
         assert_eq!(kinds("$a $b"), vec![var("a"), var("b"), K::Eof]);
+    }
+
+    #[test]
+    fn variables_toutes_langues() {
+        // Chinois, japonais, coréen, hindi (signes combinés), thaï, arabe, hébreu, russe.
+        for name in [
+            "名字",
+            "ユーザー",
+            "이름",
+            "हिन्दी",
+            "ชื่อ",
+            "اسم",
+            "שם",
+            "имя",
+        ] {
+            assert_eq!(kinds(&format!("${name}")), vec![var(name), K::Eof]);
+        }
+    }
+
+    #[test]
+    fn caracteres_trompeurs() {
+        assert!(lex_err("echo（1)").message.contains("utilise `(`"));
+        assert!(lex_err("echo\u{A0}1").message.contains("U+00A0"));
+    }
+
+    #[test]
+    fn chaine_code_unicode() {
+        assert_eq!(
+            kinds(r#""\u{4F60}""#),
+            vec![K::Str(vec![lit("你")]), K::Eof]
+        );
+        assert!(lex_err(r#""\u{D800}""#).message.contains("Unicode"));
+        assert!(lex_err(r#""\u{41""#).message.contains("Unicode"));
     }
 
     #[test]

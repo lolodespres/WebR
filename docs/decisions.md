@@ -85,10 +85,15 @@ Validé : `or fail` fonctionne aussi sur une `Option` (`None` devient une erreur
 donner une valeur par défaut et `or fail` pour signaler une absence anormale :
 `$user = Database::find($id) or fail "Utilisateur introuvable"`.
 
-Proposition à valider :
-- le message de `fail` est **destiné au visiteur** (écrit volontairement par le développeur, donc
-  affichable même en production) ; la cause technique d'origine est conservée, mais seulement
-  dans les logs.
+Un seul réglage change ce que voit le visiteur, message de `fail` compris :
+
+| Mode | Page affichée | Activation |
+|---|---|---|
+| debug | message de `fail`, cause, fichier et ligne | par défaut, ou `--debug` |
+| prod | « Une erreur est survenue. » | `--prod`, ou `WEBRU_MODE=prod` |
+
+Les détails vont toujours dans les logs. Le mode debug est refusé si le site est accessible depuis
+une autre machine.
 
 Encore ouvert : comment une fonction annonce qu'elle peut échouer (exceptions implicites comme en
 PHP, ou type visible `Result<T, Erreur>` dans la signature). La v0.1 utilise des exceptions implicites.
@@ -114,7 +119,62 @@ tard ne casse aucun script, la durcir si.
 - **Portée** : une fonction ne voit pas les variables du script. Les fonctions se déclarent au
   premier niveau et sont utilisables avant leur déclaration.
 - **Affectation = instruction**, pas expression : `if $a = 1` est une erreur de syntaxe.
-- `strlen` et `strpos` comptent en caractères, pas en octets.
+- `strlen` et `strpos` comptent en caractères, pas en octets (précisé en D6).
+- **Superglobales** : `$session`, `$get`, `$post` et `$request` sont visibles partout. Leur nom est réservé.
 
 Les types sont vérifiés **à l'exécution** pour l'instant. La vérification avant exécution, prévue au
 cahier des charges, reste à écrire.
+
+## D6 — Encodage : UTF-8 partout, vérifié aux frontières (2026-12-24)
+
+À l'intérieur du moteur, un texte est **toujours** de l'UTF-8 valide. Tout est contrôlé à l'entrée ;
+ce qui n'est pas valide est refusé avec un message clair, jamais réparé en silence.
+
+- **Fichiers source** : UTF-8 obligatoire. BOM et fins de ligne Windows acceptés et gommés.
+- **Formulaires et adresses** : UTF-8 obligatoire, sinon erreur 400.
+- **Accents** : `é` peut s'écrire avec un ou deux codes Unicode. Tout est ramené à la même forme (NFC)
+  à l'entrée, donc un même texte saisi sur deux systèmes reste égal.
+- **Réponses** : les pages annoncent toujours `charset=utf-8`.
+- **Toutes les langues** : noms de variables, de fonctions et de fichiers compris (`$名字`, `$имя`).
+- **`strlen`, `strpos`, `substr`** comptent en caractères visibles : `你好` vaut 2, un drapeau vaut 1.
+- **`"\u{4F60}"`** écrit un caractère par son code.
+- Une langue sans espaces demande des accolades dans une chaîne : `"{$名字}你好"`, car `"$名字你好"`
+  chercherait la variable `$名字你好`.
+
+À prévoir : un type `bytes` et `decode($octets, 'gbk'): Option<string>` pour les fichiers (Windows-1252,
+GBK, Big5, Shift_JIS…) ; le tri, les dates et les nombres selon la langue ; les messages d'erreur du
+moteur dans d'autres langues que le français.
+
+## D7 — Sécurité par défaut (2026-12-24)
+
+- **XSS** : tout texte venu du visiteur (`$get`, `$post`, `$request`) est marqué, et la marque suit les
+  copies, les assemblages et la session. L'afficher sans `htmlspecialchars` (ou `urlencode`) est une
+  **erreur**. Même principe prévu pour le SQL : un texte marqué ne pourra pas entrer dans une requête.
+  Limite : `htmlspecialchars` protège le texte et les attributs entre guillemets, pas l'intérieur
+  d'un `<script>` ni un lien `javascript:` ; la politique CSP ci-dessous sert alors de second rempart.
+- **CSRF** : un formulaire envoyé depuis un autre site est refusé ; cookies `SameSite=Lax`.
+- **Sessions** : identifiant de 256 bits, cookie `HttpOnly` (et `Secure` en production), identifiant
+  inconnu jamais adopté, `session_regenerate()` à appeler lors d'une connexion.
+- **En-têtes** : `Content-Security-Policy` stricte (pas de JavaScript ni de style écrits dans la page).
+- **Fichiers** : seules quelques extensions sont servies ; jamais le code source, un fichier caché
+  ou un fichier hors du dossier.
+- **Limites** : 30 s par script, 1 Mo par envoi, 128 scripts à la fois. Pas encore de limite de
+  mémoire par script.
+- **Erreurs** : une page en erreur n'affiche rien à moitié et ne modifie pas la session. En production,
+  message neutre, détails dans les logs.
+- **Code source** : les caractères invisibles qui inversent l'affichage sont refusés (« Trojan Source »).
+- **Moteur** : `unsafe` interdit dans le code du projet.
+
+## D8 — Cryptographie et post-quantique (2026-12-24)
+
+Règle : ne jamais écrire notre propre cryptographie, utiliser des bibliothèques reconnues.
+
+- **HTTPS** : TLS 1.3 seulement, échange de clés hybride `X25519MLKEM768` en premier choix, contre
+  l'enregistrement du trafic aujourd'hui pour le déchiffrer plus tard avec un ordinateur quantique.
+  Un navigateur trop ancien retombe sur l'échange classique.
+- **Derrière un proxy** (nginx, Caddy…), c'est le proxy qui fait le HTTPS : la protection dépend de lui.
+- **Certificats** : leur signature reste classique, faute d'autorités publiques en délivrant de
+  post-quantiques. À suivre (ML-DSA, FIPS 204).
+- **Identifiants de session** : 256 bits de hasard, hors de portée d'un ordinateur quantique.
+- **À venir** : mots de passe avec Argon2id ; chiffrement avec des clés de 256 bits ; le nom de
+  l'algorithme conservé avec chaque donnée, pour pouvoir en changer sans rien casser.

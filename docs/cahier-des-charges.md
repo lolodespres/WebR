@@ -2,6 +2,17 @@
 
 Nouveau langage Web inspiré de PHP, écrit en Rust. Nom de code : **webRu**.
 
+## Règles d'or
+
+Chaque choix de conception est jugé sur ces quatre règles.
+
+1. **Mondial** : utilisable dans toutes les langues et toutes les écritures, sans réglage.
+2. **Solide** : une erreur se voit tout de suite et clairement ; rien n'échoue en silence, et une
+   mise à jour ne casse pas un site.
+3. **Web d'abord** : ce qui sert à faire un site est dans le langage, simple et prêt à l'emploi.
+4. **Sécurisé** : la façon la plus simple d'écrire est aussi la plus sûre ; les protections sont
+   actives par défaut.
+
 ## 1. Vision et objectifs du projet
 
 Créer un langage de programmation moderne dédié au web, inspiré par l'ergonomie et la

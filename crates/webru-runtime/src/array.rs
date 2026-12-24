@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::text::Text;
 use crate::value::Value;
 
 /// Contrairement à PHP, `1` et `'1'` sont deux clés différentes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Key {
     Int(i64),
-    Str(String),
+    Str(Text),
 }
 
 impl fmt::Display for Key {
@@ -29,12 +30,15 @@ pub struct Array {
     positions: HashMap<Key, usize>,
     /// Prochaine clé d'un ajout `[]` ; `None` si `i64::MAX` est déjà pris.
     next: Option<i64>,
+    /// Niveaux de tableaux et d'Options imbriqués, celui-ci compris.
+    depth: usize,
 }
 
 impl Array {
     pub fn new() -> Self {
         Array {
             next: Some(0),
+            depth: 1,
             ..Array::default()
         }
     }
@@ -45,6 +49,15 @@ impl Array {
 
     pub fn entries(&self) -> &[(Key, Value)] {
         &self.entries
+    }
+
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Signale qu'un élément, à un niveau quelconque, atteint désormais cette profondeur.
+    pub fn raise_depth(&mut self, depth: usize) {
+        self.depth = self.depth.max(depth);
     }
 
     pub fn get(&self, key: &Key) -> Option<&Value> {
@@ -59,6 +72,7 @@ impl Array {
 
     /// Ajoute la clé, ou remplace sa valeur sans changer sa place.
     pub fn insert(&mut self, key: Key, value: Value) {
+        self.raise_depth(value.depth() + 1);
         if let Some(current) = self.get_mut(&key) {
             *current = value;
             return;

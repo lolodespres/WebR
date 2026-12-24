@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::array::{Array, Key};
+use crate::text::Text;
 
 /// `Rc` : copier une chaîne ou un tableau ne copie qu'un pointeur. La vraie copie n'a lieu
 /// qu'à la première modification d'une valeur partagée (`Rc::make_mut`), comme en PHP.
@@ -11,7 +12,7 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<String>),
+    Str(Rc<Text>),
     Array(Rc<Array>),
     Option(Option<Rc<Value>>),
     /// Une fonction, désignée par son nom.
@@ -19,8 +20,13 @@ pub enum Value {
 }
 
 impl Value {
+    /// Un texte produit par le script ou le moteur, donc de confiance.
     pub fn str(text: impl Into<String>) -> Self {
-        Value::Str(Rc::new(text.into()))
+        Value::text(Text::trusted(text))
+    }
+
+    pub fn text(text: Text) -> Self {
+        Value::Str(Rc::new(text))
     }
 
     pub fn array(array: Array) -> Self {
@@ -33,6 +39,15 @@ impl Value {
 
     pub fn none() -> Self {
         Value::Option(None)
+    }
+
+    /// Niveaux d'imbrication : 0 pour une valeur simple.
+    pub fn depth(&self) -> usize {
+        match self {
+            Value::Array(array) => array.depth(),
+            Value::Option(Some(value)) => value.depth() + 1,
+            _ => 0,
+        }
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -48,12 +63,12 @@ impl Value {
     }
 
     /// Le texte affiché par `echo`. `Err` : cette valeur n'a pas de forme texte évidente.
-    pub fn to_text(&self) -> Result<String, String> {
+    pub fn to_text(&self) -> Result<Text, String> {
         match self {
-            Value::Int(value) => Ok(value.to_string()),
-            Value::Float(value) => Ok(value.to_string()),
-            Value::Bool(value) => Ok(value.to_string()),
-            Value::Str(value) => Ok(value.to_string()),
+            Value::Int(value) => Ok(Text::trusted(value.to_string())),
+            Value::Float(value) => Ok(Text::trusted(value.to_string())),
+            Value::Bool(value) => Ok(Text::trusted(value.to_string())),
+            Value::Str(value) => Ok(value.as_ref().clone()),
             Value::Option(_) => Err(
                 "une Option ne s'affiche pas directement : donne une valeur par défaut avec `??`"
                     .to_string(),
@@ -70,7 +85,7 @@ impl Value {
     pub fn to_key(&self) -> Result<Key, String> {
         match self {
             Value::Int(value) => Ok(Key::Int(*value)),
-            Value::Str(value) => Ok(Key::Str(value.to_string())),
+            Value::Str(value) => Ok(Key::Str(value.as_ref().clone())),
             other => Err(format!(
                 "une clé de tableau est un int ou une string, pas {}",
                 other.type_name()
@@ -113,7 +128,7 @@ impl From<Key> for Value {
     fn from(key: Key) -> Self {
         match key {
             Key::Int(value) => Value::Int(value),
-            Key::Str(value) => Value::str(value),
+            Key::Str(value) => Value::text(value),
         }
     }
 }

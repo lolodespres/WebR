@@ -4,7 +4,11 @@
 
 use std::rc::Rc;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::array::Array;
+use crate::request::Response;
+use crate::text::Text;
 use crate::value::Value;
 
 /// (nom, nombre d'arguments)
@@ -16,21 +20,26 @@ const NAMES: &[(&str, usize)] = &[
     ("count", 1),
     ("explode", 2),
     ("htmlspecialchars", 1),
+    ("http_status", 1),
     ("implode", 2),
     ("in_array", 2),
     ("intdiv", 2),
+    ("redirect", 1),
     ("round", 1),
+    ("session_regenerate", 0),
     ("str_contains", 2),
     ("str_replace", 3),
     ("strlen", 1),
     ("strpos", 2),
     ("strtolower", 1),
     ("strtoupper", 1),
+    ("substr", 3),
     ("to_float", 1),
     ("to_int", 1),
     ("to_string", 1),
     ("trim", 1),
     ("type_of", 1),
+    ("urlencode", 1),
 ];
 
 pub fn exists(name: &str) -> bool {
@@ -38,7 +47,8 @@ pub fn exists(name: &str) -> bool {
 }
 
 /// Appelle la fonction native `name`. À n'utiliser que si [`exists`] est vrai.
-pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
+/// `Ok(None)` : la fonction agit sur la réponse HTTP et ne renvoie rien.
+pub fn call(name: &str, args: &[Value], response: &mut Response) -> Result<Option<Value>, String> {
     if let Some((_, expected)) = NAMES.iter().find(|(known, _)| *known == name)
         && args.len() != *expected
     {
@@ -48,7 +58,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
         ));
     }
     // Un tuple (nom, arguments) : chaque branche vérifie d'un coup le nom et les types.
-    Ok(match (name, args) {
+    Ok(Some(match (name, args) {
         ("abs", [Value::Int(n)]) => Value::Int(n.checked_abs().ok_or("entier trop grand")?),
         ("abs", [Value::Float(n)]) => Value::Float(n.abs()),
         ("array_key_exists", [key, Value::Array(array)]) => {
@@ -68,7 +78,10 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             if separator.is_empty() {
                 return Err("`explode` : le séparateur est vide".to_string());
             }
-            list(text.split(separator.as_str()).map(Value::str))
+            list(
+                text.split(&***separator)
+                    .map(|part| Value::text(text.derive(part))),
+            )
         }
         ("htmlspecialchars", [Value::Str(text)]) => Value::str(
             // Le `&` d'abord, sinon il ré-échapperait les autres.
@@ -78,13 +91,22 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 .replace('"', "&quot;")
                 .replace('\'', "&#039;"),
         ),
+        ("http_status", [Value::Int(status)]) => {
+            response.status = u16::try_from(*status)
+                .ok()
+                .filter(|status| (200..=599).contains(status))
+                .ok_or("`http_status` : code entre 200 et 599 attendu")?;
+            return Ok(None);
+        }
         ("implode", [Value::Str(separator), Value::Array(array)]) => {
-            let texts: Result<Vec<String>, String> = array
-                .entries()
-                .iter()
-                .map(|(_, value)| value.to_text())
-                .collect();
-            Value::str(texts?.join(separator))
+            let mut result = Text::default();
+            for (index, (_, value)) in array.entries().iter().enumerate() {
+                if index > 0 {
+                    result.push(separator);
+                }
+                result.push(&value.to_text()?);
+            }
+            Value::text(result)
         }
         ("in_array", [needle, Value::Array(array)]) => Value::Bool(
             array
@@ -98,25 +120,60 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
         ("intdiv", [Value::Int(a), Value::Int(b)]) => {
             Value::Int(a.checked_div(*b).ok_or("entier trop grand")?)
         }
+        ("redirect", [Value::Str(url)]) => {
+            // Un retour à la ligne permettrait d'injecter d'autres en-têtes HTTP.
+            // Sinon un lien piégé pourrait envoyer le visiteur vers un autre site.
+            if url.is_untrusted() {
+                return Err(
+                    "`redirect` : adresse fournie par le visiteur, à passer par `urlencode`"
+                        .to_string(),
+                );
+            }
+            if url.is_empty() || !url.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(
+                    "`redirect` : adresse invalide (accents et espaces : `urlencode`)".to_string(),
+                );
+            }
+            response.status = 303;
+            response.location = Some(url.to_string());
+            return Ok(None);
+        }
         ("round", [Value::Float(n)]) => Value::Float(n.round()),
         ("round", [Value::Int(n)]) => Value::Float(*n as f64),
+        ("session_regenerate", []) => {
+            response.regenerate_session = true;
+            return Ok(None);
+        }
         ("str_contains", [Value::Str(text), Value::Str(part)]) => {
-            Value::Bool(text.contains(part.as_str()))
+            Value::Bool(text.contains(&***part))
         }
         ("str_replace", [Value::Str(from), Value::Str(to), Value::Str(text)]) => {
             if from.is_empty() {
                 return Err("`str_replace` : le texte cherché est vide".to_string());
             }
-            Value::str(text.replace(from.as_str(), to))
+            let mut result = text.derive(text.replace(&***from, to));
+            if to.is_untrusted() {
+                result = Text::untrusted(result.to_string());
+            }
+            Value::text(result)
         }
-        // En caractères, pas en octets : `strlen('été')` vaut 3.
-        ("strlen", [Value::Str(text)]) => length(text.chars().count()),
-        ("strpos", [Value::Str(text), Value::Str(part)]) => match text.find(part.as_str()) {
-            Some(byte) => Value::some(length(text[..byte].chars().count())),
+        // En caractères tels qu'on les voit : `strlen('été')` vaut 3, un drapeau vaut 1.
+        ("strlen", [Value::Str(text)]) => length(text.graphemes(true).count()),
+        ("strpos", [Value::Str(text), Value::Str(part)]) => match text.find(&***part) {
+            Some(byte) => Value::some(length(text[..byte].graphemes(true).count())),
             None => Value::none(),
         },
-        ("strtolower", [Value::Str(text)]) => Value::str(text.to_lowercase()),
-        ("strtoupper", [Value::Str(text)]) => Value::str(text.to_uppercase()),
+        ("strtolower", [Value::Str(text)]) => Value::text(text.derive(text.to_lowercase())),
+        ("strtoupper", [Value::Str(text)]) => Value::text(text.derive(text.to_uppercase())),
+        // Comme `strlen`, compte en caractères visibles : ne coupe jamais un caractère en deux.
+        ("substr", [Value::Str(text), Value::Int(start), Value::Int(length)]) => {
+            let (Ok(start), Ok(length)) = (usize::try_from(*start), usize::try_from(*length))
+            else {
+                return Err("`substr` : début et longueur positifs attendus".to_string());
+            };
+            let part: String = text.graphemes(true).skip(start).take(length).collect();
+            Value::text(text.derive(part))
+        }
         ("to_float", [Value::Int(n)]) => Value::some(Value::Float(*n as f64)),
         ("to_float", [Value::Float(n)]) => Value::some(Value::Float(*n)),
         ("to_float", [Value::Str(text)]) => option(
@@ -133,9 +190,22 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
             option((*n >= i64::MIN as f64 && *n < i64::MAX as f64).then_some(Value::Int(*n as i64)))
         }
         ("to_int", [Value::Str(text)]) => option(text.trim().parse().ok().map(Value::Int)),
-        ("to_string", [value]) => Value::str(value.to_text()?),
-        ("trim", [Value::Str(text)]) => Value::str(text.trim()),
+        ("to_string", [value]) => Value::text(value.to_text()?),
+        ("trim", [Value::Str(text)]) => Value::text(text.derive(text.trim())),
         ("type_of", [value]) => Value::str(value.type_name()),
+        ("urlencode", [Value::Str(text)]) => {
+            // Encode tous les octets UTF-8, sauf ceux toujours permis dans une URL.
+            let mut url = String::new();
+            for byte in text.bytes() {
+                match byte {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        url.push(char::from(byte));
+                    }
+                    _ => url.push_str(&format!("%{byte:02X}")),
+                }
+            }
+            Value::str(url)
+        }
         _ => {
             let types: Vec<&str> = args.iter().map(Value::type_name).collect();
             return Err(format!(
@@ -143,7 +213,7 @@ pub fn call(name: &str, args: &[Value]) -> Result<Value, String> {
                 types.join(", ")
             ));
         }
-    })
+    }))
 }
 
 fn list(values: impl Iterator<Item = Value>) -> Value {

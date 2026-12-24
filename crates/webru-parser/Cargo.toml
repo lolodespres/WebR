@@ -6,4 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+unicode-normalization = "0.1.26"
+unicode-width = "0.2.3"
 webru-lexer = { path = "../webru-lexer" }
+
+[lints]
+workspace = true

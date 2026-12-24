@@ -1,0 +1,45 @@
+// Un petit livre d'or : `cargo webru serve examples/site`, puis http://127.0.0.1:8000
+
+fn afficherMessages(array $messages): string {
+    if count($messages) == 0 {
+        return "<p>Aucun message pour l'instant.</p>"
+    }
+    $html = "<ul>"
+    foreach $messages as $message {
+        // Sans `htmlspecialchars`, webRu refuserait d'afficher ce texte venu du visiteur
+        $html .= "<li>" . htmlspecialchars($message) . "</li>"
+    }
+    return $html . "</ul>"
+}
+
+if $request['method'] == 'POST' {
+    $message = trim($post['message'] ?? '')
+    if $message != '' {
+        $messages = $session['messages'] ?? []
+        $messages[] = $message
+        $session['messages'] = $messages
+    }
+    // Rediriger évite de renvoyer le formulaire en rechargeant la page
+    redirect('/')
+    return
+}
+
+$messages = afficherMessages($session['messages'] ?? [])
+$session['visites'] = ($session['visites'] ?? 0) + 1
+
+echo "<!DOCTYPE html>
+<html lang='fr'>
+<head>
+    <title>Livre d'or webRu</title>
+    <link rel='stylesheet' href='/style.css'>
+</head>
+<body>
+    <h1>Livre d'or</h1>
+    <p>Visite n° {$session['visites']}</p>
+    $messages
+    <form method='post'>
+        <input name='message' required autofocus>
+        <button>Envoyer</button>
+    </form>
+</body>
+</html>"

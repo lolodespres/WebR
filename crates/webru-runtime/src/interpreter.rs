@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use webru_parser::Span;
 use webru_parser::ast::*;
@@ -18,6 +19,8 @@ use webru_parser::ast::*;
 use crate::array::{Array, Key};
 use crate::builtins;
 use crate::error::RuntimeError;
+use crate::request::{Request, Response, session_data};
+use crate::text::Text;
 use crate::value::Value;
 
 /// Profondeur maximale (appels et expressions imbriquées confondus). Une récursion infinie
@@ -25,18 +28,33 @@ use crate::value::Value;
 const MAX_DEPTH: usize = 20_000;
 /// Pile assez grande pour `MAX_DEPTH`. Le système ne réserve que ce qui est utilisé.
 const STACK_SIZE: usize = 512 * 1024 * 1024;
+/// Tableaux et Options imbriqués : comparer ou libérer une valeur est récursif.
+const MAX_NESTING: usize = 256;
+/// Lire l'heure a un coût : on ne le fait qu'une fois tous les `CLOCK_INTERVAL` pas.
+const CLOCK_INTERVAL: u32 = 1024;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
-/// Exécute un script ; `echo` écrit dans `output`.
+/// Exécute un script hors du web ; `echo` écrit dans `output`.
 pub fn run(program: &Program, output: &mut (dyn Write + Send)) -> Result<()> {
+    handle(program, &Request::default(), output).map(|_| ())
+}
+
+/// Exécute un script pour répondre à une requête ; `echo` écrit dans `output`.
+pub fn handle(
+    program: &Program,
+    request: &Request,
+    output: &mut (dyn Write + Send),
+) -> Result<Response> {
     let start = Span { line: 1, col: 1 };
     // Un thread à part, uniquement pour choisir la taille de sa pile. `scope` garantit qu'il se
     // termine avant la fin de la fonction : il peut donc emprunter `program` et `output`.
     thread::scope(|scope| {
         let handle = thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, || Interpreter::new(program, output)?.script(program))
+            .spawn_scoped(scope, || {
+                Interpreter::new(program, request, output)?.script(program)
+            })
             .map_err(|err| RuntimeError::new(start, format!("démarrage impossible : {err}")))?;
         handle
             .join()
@@ -70,10 +88,20 @@ struct Interpreter<'p, 'o> {
     frame: Frame<'p>,
     depth: usize,
     output: &'o mut (dyn Write + Send),
+    response: Response,
+    html: bool,
+    /// Heure limite, et la durée correspondante pour le message.
+    deadline: Option<(Instant, Duration)>,
+    expired: bool,
+    steps: u32,
 }
 
 impl<'p, 'o> Interpreter<'p, 'o> {
-    fn new(program: &'p Program, output: &'o mut (dyn Write + Send)) -> Result<Self> {
+    fn new(
+        program: &'p Program,
+        request: &Request,
+        output: &'o mut (dyn Write + Send),
+    ) -> Result<Self> {
         let mut functions = HashMap::new();
         for function in &program.functions {
             if builtins::exists(&function.name) {
@@ -86,23 +114,35 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         }
         Ok(Interpreter {
             functions,
-            arena: Vec::new(),
+            // Les superglobales occupent les premières cases.
+            arena: request.superglobals().into(),
             frame: Frame {
-                base: 0,
+                base: SUPERGLOBALS.len(),
                 slots: HashMap::new(),
             },
             depth: 0,
             output,
+            response: Response::default(),
+            html: request.html,
+            deadline: request
+                .time_limit
+                .map(|limit| (Instant::now() + limit, limit)),
+            expired: false,
+            steps: 0,
         })
     }
 
-    fn script(mut self, program: &'p Program) -> Result<()> {
+    fn script(mut self, program: &'p Program) -> Result<Response> {
         self.block(&program.body)?;
-        Ok(())
+        // `$session` est la première superglobale.
+        self.response.session = session_data(&self.arena[0])
+            .map_err(|message| RuntimeError::new(Span { line: 1, col: 1 }, message))?;
+        Ok(self.response)
     }
 
     /// Exécute `action` un niveau plus bas. Le compteur est rétabli même en cas d'erreur.
     fn nested<T>(&mut self, span: Span, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.check_time(span)?;
         if self.depth >= MAX_DEPTH {
             return error(
                 span,
@@ -115,19 +155,43 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         result
     }
 
+    /// Une fois le délai dépassé, chaque pas échoue : un `catch` ne peut pas relancer le script.
+    fn check_time(&mut self, span: Span) -> Result<()> {
+        let Some((deadline, limit)) = self.deadline else {
+            return Ok(());
+        };
+        self.steps = self.steps.wrapping_add(1);
+        if self.expired || (self.steps.is_multiple_of(CLOCK_INTERVAL) && Instant::now() > deadline)
+        {
+            self.expired = true;
+            return error(
+                span,
+                format!("script trop long : arrêté après {} s", limit.as_secs_f32()),
+            );
+        }
+        Ok(())
+    }
+
     // --- Variables --------------------------------------------------------------
 
-    fn slot(&self, name: &str, span: Span) -> Result<usize> {
+    fn find(&self, name: &str) -> Option<usize> {
         match self.frame.slots.get(name) {
-            Some(slot) => Ok(*slot),
+            Some(slot) => Some(*slot),
+            None => SUPERGLOBALS.iter().position(|known| *known == name),
+        }
+    }
+
+    fn slot(&self, name: &str, span: Span) -> Result<usize> {
+        match self.find(name) {
+            Some(slot) => Ok(slot),
             None => error(span, format!("la variable `${name}` n'existe pas")),
         }
     }
 
     /// Crée la variable, ou la remplace sans vérifier son type.
     fn declare(&mut self, name: &'p str, value: Value) {
-        if let Some(slot) = self.frame.slots.get(name) {
-            self.arena[*slot] = value;
+        if let Some(slot) = self.find(name) {
+            self.arena[slot] = value;
         } else {
             self.frame.slots.insert(name, self.arena.len());
             self.arena.push(value);
@@ -155,6 +219,12 @@ impl<'p, 'o> Interpreter<'p, 'o> {
             StmtKind::Echo(values) => {
                 for expr in values {
                     let text = self.text(expr)?;
+                    if self.html && text.is_untrusted() {
+                        return error(
+                            expr.span,
+                            "ce texte contient des données du visiteur : passe-les par `htmlspecialchars(...)` avant de les afficher",
+                        );
+                    }
                     self.output.write_all(text.as_bytes()).map_err(|err| {
                         RuntimeError::new(stmt.span, format!("écriture impossible : {err}"))
                     })?;
@@ -224,7 +294,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         }
     }
 
-    fn text(&mut self, expr: &'p Expr) -> Result<String> {
+    fn text(&mut self, expr: &'p Expr) -> Result<Text> {
         self.eval(expr)?
             .to_text()
             .map_err(|message| RuntimeError::new(expr.span, message))
@@ -249,14 +319,17 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         let value = self.eval(value)?;
 
         if path.is_empty() && op == AssignOp::Set {
-            let value = match self.frame.slots.get(target.variable.as_str()) {
-                Some(slot) => keep_type(&target.variable, &self.arena[*slot], value, span)?,
+            let value = match self.find(&target.variable) {
+                Some(slot) => keep_type(&target.variable, &self.arena[slot], value, span)?,
                 None => value,
             };
             self.declare(&target.variable, value);
             return Ok(());
         }
 
+        // Profondeur atteinte par la variable après l'affectation.
+        let mut depth = path.len() + value.depth();
+        check_nesting(depth, span)?;
         let slot = self.slot(&target.variable, span)?;
         let last = match op {
             AssignOp::Set => path.pop(),
@@ -265,6 +338,8 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         let mut place = &mut self.arena[slot];
         for step in path {
             let array = array_mut(place, span)?;
+            array.raise_depth(depth);
+            depth -= 1;
             let Some(key) = step else {
                 return error(span, "`[]` ne peut être que le dernier index");
             };
@@ -290,7 +365,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
                     let suffix = value
                         .to_text()
                         .map_err(|message| RuntimeError::new(span, message))?;
-                    Rc::make_mut(text).push_str(&suffix);
+                    Rc::make_mut(text).push(&suffix);
                     return Ok(());
                 }
                 BinaryOp::Concat
@@ -325,16 +400,20 @@ impl<'p, 'o> Interpreter<'p, 'o> {
             ExprKind::Float(value) => Value::Float(*value),
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::None => Value::none(),
-            ExprKind::Some(inner) => Value::some(self.eval(inner)?),
+            ExprKind::Some(inner) => {
+                let value = Value::some(self.eval(inner)?);
+                check_nesting(value.depth(), span)?;
+                value
+            }
             ExprKind::Str(pieces) => {
-                let mut text = String::new();
+                let mut text = Text::default();
                 for piece in pieces {
                     match piece {
-                        StrPiece::Lit(lit) => text.push_str(lit),
-                        StrPiece::Expr(expr) => text.push_str(&self.text(expr)?),
+                        StrPiece::Lit(lit) => text.push(&Text::trusted(lit.as_str())),
+                        StrPiece::Expr(expr) => text.push(&self.text(expr)?),
                     }
                 }
-                Value::str(text)
+                Value::text(text)
             }
             ExprKind::Array(items) => {
                 let mut array = Array::new();
@@ -350,6 +429,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
                         None => return error(span, "plus de clé entière disponible"),
                     }
                 }
+                check_nesting(array.depth(), span)?;
                 Value::array(array)
             }
             ExprKind::Variable(name) => self.arena[self.slot(name, span)?].clone(),
@@ -423,7 +503,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
                 };
                 let message = self.text(message)?;
                 return Err(RuntimeError {
-                    message,
+                    message: message.to_string(),
                     span,
                     cause,
                 });
@@ -492,8 +572,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
             if !builtins::exists(name) {
                 return error(span, unknown_function(name));
             }
-            return builtins::call(name, &args)
-                .map(Some)
+            return builtins::call(name, &args, &mut self.response)
                 .map_err(|message| RuntimeError::new(span, message));
         };
         let required = function.params.iter().filter(|p| p.default.is_none());
@@ -610,6 +689,13 @@ impl<'p, 'o> Interpreter<'p, 'o> {
 
 const OVERFLOW: &str = "résultat trop grand pour un int";
 
+fn check_nesting(depth: usize, span: Span) -> Result<()> {
+    if depth > MAX_NESTING {
+        return error(span, "tableaux ou Options trop imbriqués");
+    }
+    Ok(())
+}
+
 fn unknown_function(name: &str) -> String {
     format!("la fonction `{name}` n'existe pas")
 }
@@ -621,13 +707,15 @@ fn missing_key(key: &Key) -> String {
 /// La valeur reçue par `catch $e` : `['message' => ..., 'line' => ..., 'cause' => Option]`.
 fn error_value(err: &RuntimeError) -> Value {
     let mut array = Array::new();
-    let mut set = |key: &str, value| array.insert(Key::Str(key.to_string()), value);
-    set("message", Value::str(err.message.as_str()));
+    let mut set = |key: &str, value| array.insert(Key::Str(Text::trusted(key)), value);
+    // Un message peut citer une donnée du visiteur : jamais de confiance.
+    let message = |err: &RuntimeError| Value::text(Text::untrusted(err.message.as_str()));
+    set("message", message(err));
     set("line", Value::Int(err.span.line as i64));
     set(
         "cause",
         match &err.cause {
-            Some(cause) => Value::some(Value::str(cause.message.as_str())),
+            Some(cause) => Value::some(message(cause)),
             None => Value::none(),
         },
     );
@@ -666,7 +754,11 @@ fn keep_type(name: &str, old: &Value, new: Value, span: Span) -> Result<Value> {
 
 fn binary(op: BinaryOp, a: &Value, b: &Value) -> std::result::Result<Value, String> {
     match op {
-        BinaryOp::Concat => return Ok(Value::str(a.to_text()? + &b.to_text()?)),
+        BinaryOp::Concat => {
+            let mut text = a.to_text()?;
+            text.push(&b.to_text()?);
+            return Ok(Value::text(text));
+        }
         BinaryOp::Eq => return a.equals(b).map(Value::Bool),
         BinaryOp::NotEq => return a.equals(b).map(|equal| Value::Bool(!equal)),
         _ => {}

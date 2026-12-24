@@ -13,7 +13,12 @@ mod array;
 mod builtins;
 mod error;
 mod interpreter;
+mod request;
+mod text;
 mod value;
 
+pub use array::Key;
 pub use error::RuntimeError;
-pub use interpreter::run;
+pub use interpreter::{handle, run};
+pub use request::{Data, Request, Response, SessionData};
+pub use text::Text;

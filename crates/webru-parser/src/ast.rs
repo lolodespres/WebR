@@ -4,6 +4,9 @@ use std::fmt;
 
 use webru_lexer::Span;
 
+/// Variables fournies par le moteur et visibles partout, y compris dans les fonctions.
+pub const SUPERGLOBALS: [&str; 4] = ["session", "get", "post", "request"];
+
 /// Un script complet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {

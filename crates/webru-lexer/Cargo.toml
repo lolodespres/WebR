@@ -4,3 +4,9 @@ description = "Lexer de webRu : texte source -> jetons"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+unicode-ident = "1.0.27"

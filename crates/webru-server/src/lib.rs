@@ -18,8 +18,10 @@ use std::time::Duration;
 
 use hyper_util::rt::TokioTimer;
 
+use webru_sqlite::SqliteDatabase;
+
 pub use app::router;
-pub use session::{MemoryStore, SessionStore};
+pub use session::{MemoryStore, SessionStore, SqliteStore};
 pub use tls::tls_config;
 
 #[derive(Debug, Clone)]
@@ -31,6 +33,8 @@ pub struct Config {
     pub address: SocketAddr,
     /// En production, le visiteur ne voit jamais le détail d'une erreur.
     pub production: bool,
+    /// Un proxy (nginx, Caddy…) reçoit les visiteurs et transmet leur adresse.
+    pub behind_proxy: bool,
     /// Certificat et clé privée (fichiers PEM), pour servir en HTTPS.
     pub tls: Option<(PathBuf, PathBuf)>,
 }
@@ -43,8 +47,16 @@ pub fn serve(config: Config) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let router = router(&config, MemoryStore::default())?;
-    let service = router.into_make_service();
+    // À côté de la base du site, mais dans un fichier à part : le site n'y a pas accès.
+    let sessions = config
+        .database
+        .clone()
+        .unwrap_or_else(|| SqliteDatabase::default_path(&config.root))
+        .with_file_name("sessions.sqlite");
+    // D'abord vérifier le dossier : une faute de frappe ne doit pas en créer un.
+    app::site_root(&config)?;
+    let router = router(&config, SqliteStore::open(&sessions)?)?;
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
     // Réserver l'adresse avant d'annoncer que le site est en ligne.
     let listener = TcpListener::bind(config.address)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))

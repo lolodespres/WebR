@@ -3,13 +3,15 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::array::{Array, Key};
 use crate::text::Text;
 use crate::value::Value;
 
 /// Une valeur indépendante de l'interpréteur : contrairement à [`Value`] (qui contient des
 /// `Rc`), elle peut passer d'un thread à l'autre et être conservée entre deux requêtes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Data {
     Int(i64),
     Float(f64),
@@ -28,6 +30,8 @@ pub struct Request {
     pub method: String,
     /// `$request['path']`
     pub path: String,
+    /// `$request['ip']` : l'adresse du visiteur.
+    pub ip: String,
     /// `$get` : les paramètres de l'URL.
     pub get: Vec<(String, String)>,
     /// `$post` : les champs du formulaire.
@@ -76,7 +80,11 @@ impl Request {
             Value::array(array)
         };
         let mut request = Array::new();
-        for (key, value) in [("method", &self.method), ("path", &self.path)] {
+        for (key, value) in [
+            ("method", &self.method),
+            ("path", &self.path),
+            ("ip", &self.ip),
+        ] {
             let value = Value::text(Text::untrusted(value.as_str()));
             request.insert(Key::Str(Text::trusted(key)), value);
         }

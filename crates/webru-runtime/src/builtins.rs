@@ -3,11 +3,13 @@
 //! Ajouter une fonction = ajouter une ligne dans [`NAMES`] et une branche dans [`call`].
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::array::{Array, Key};
 use crate::database::{Database, Params, Row};
+use crate::limits;
 use crate::password;
 use crate::request::{Response, array_from, to_data};
 use crate::text::Text;
@@ -34,6 +36,7 @@ const NAMES: &[(&str, usize, usize)] = &[
     ("password_hash", 1, 1),
     ("password_verify", 2, 2),
     ("random_token", 0, 0),
+    ("rate_limit", 3, 3),
     ("redirect", 1, 1),
     ("round", 1, 1),
     ("session_regenerate", 0, 0),
@@ -185,6 +188,18 @@ pub fn call(
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>(),
             )
+        }
+        ("rate_limit", [Value::Str(key), Value::Int(max), Value::Int(seconds)]) => {
+            // Un an au plus : une durée démesurée ferait déborder l'horloge.
+            let (Ok(max), Ok(seconds @ 1..=31_536_000)) =
+                (u64::try_from(*max), u64::try_from(*seconds))
+            else {
+                return Err(
+                    "`rate_limit` : nombre d'essais positif, et durée entre 1 seconde et 1 an"
+                        .to_string(),
+                );
+            };
+            Value::Bool(limits::allow(key, max, Duration::from_secs(seconds)))
         }
         ("redirect", [Value::Str(url)]) => {
             // Un retour à la ligne permettrait d'injecter d'autres en-têtes HTTP.

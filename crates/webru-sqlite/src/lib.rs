@@ -2,7 +2,7 @@
 //!
 //! La base de données par défaut : un simple fichier, créé à la première utilisation.
 
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,38 @@ const FORBIDDEN: [&str; 10] = [
     "VACUUM",
 ];
 
+/// Pour les données internes du moteur (sessions).
+pub use rusqlite;
+
+/// Ouvre un fichier SQLite, en créant au besoin son dossier. Les deux sont réservés à l'utilisateur
+/// courant.
+pub fn open_private(path: &Path) -> Result<Connection, String> {
+    if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
+        let mut builder = DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(folder)
+            .map_err(|err| format!("{} : {err}", folder.display()))?;
+    }
+    // Créer le fichier avant SQLite, pour choisir ses droits. Ses fichiers annexes les reprennent.
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(path)
+        .map_err(|err| format!("{} : {err}", path.display()))?;
+    let connection =
+        Connection::open(path).map_err(|err| format!("{} : {}", path.display(), explain(err)))?;
+    connection.busy_timeout(BUSY_TIMEOUT).map_err(explain)?;
+    // Les lectures ne sont plus bloquées par une écriture. Simple confort : si un autre
+    // visiteur est en train de faire ce réglage, on s'en passe.
+    let _ = connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()));
+    Ok(connection)
+}
+
 pub struct SqliteDatabase {
     path: PathBuf,
     deadline: Option<Instant>,
@@ -35,7 +67,7 @@ pub struct SqliteDatabase {
     connection: Option<Connection>,
 }
 
-fn explain(err: rusqlite::Error) -> String {
+pub fn explain(err: rusqlite::Error) -> String {
     match err.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy) => {
             "base de données occupée par une autre écriture, réessaie".to_string()
@@ -69,25 +101,13 @@ impl SqliteDatabase {
     }
 
     fn open(&self) -> Result<Connection, String> {
-        if let Some(folder) = self.path.parent().filter(|f| !f.as_os_str().is_empty()) {
-            let mut builder = DirBuilder::new();
-            builder.recursive(true);
-            // Lisible par le seul utilisateur qui lance webRu.
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder
-                .create(folder)
-                .map_err(|err| format!("{} : {err}", folder.display()))?;
-        }
-        let mut connection = Connection::open(&self.path)
-            .map_err(|err| format!("{} : {}", self.path.display(), explain(err)))?;
+        let mut connection = open_private(&self.path)?;
         if let Some(deadline) = self.deadline {
             connection
                 .progress_handler(10_000, Some(move || Instant::now() > deadline))
                 .map_err(explain)?;
         }
         let configure = || {
-            connection.busy_timeout(BUSY_TIMEOUT)?;
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
             // Sinon SQLite prend `"colonne_mal_ecrite"` pour un texte, sans rien dire.
@@ -97,9 +117,6 @@ impl SqliteDatabase {
             Ok(())
         };
         configure().map_err(explain)?;
-        // Les lectures ne sont plus bloquées par une écriture. Simple confort : si un autre
-        // visiteur est en train de faire ce réglage, on s'en passe.
-        let _ = connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()));
         Ok(connection)
     }
 

@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 argon2 = "0.6.0"
 getrandom = "0.4.4"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 unicode-segmentation = "1.14.0"
 webru-parser = { path = "../webru-parser" }
 

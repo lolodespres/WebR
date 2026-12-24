@@ -14,6 +14,7 @@ mod builtins;
 mod database;
 mod error;
 mod interpreter;
+mod limits;
 mod password;
 mod request;
 mod text;

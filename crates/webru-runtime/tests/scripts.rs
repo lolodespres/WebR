@@ -374,3 +374,13 @@ fn mots_de_passe() {
         "64false",
     );
 }
+
+#[test]
+fn limite_de_tentatives() {
+    check(
+        "$i = 0\nwhile $i < 4 { echo rate_limit('test:limite', 2, 60)\n $i += 1 }",
+        "truetruefalsefalse",
+    );
+    check_error("rate_limit('x', 5, 0)", "durée");
+    check_error("rate_limit('x', -1, 60)", "positif");
+}

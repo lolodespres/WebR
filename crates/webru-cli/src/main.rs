@@ -27,6 +27,7 @@ const USAGE: &str = "usage :
       --debug                   montre les erreurs en détail (par défaut)
       --prod                    affiche seulement « Une erreur est survenue »
                                 (ou variable d'environnement WEBRU_MODE=prod)
+      --proxy                   le site est derrière un proxy (nginx, Caddy…)
       --cert <pem> --key <pem>  HTTPS (TLS 1.3, échange de clés post-quantique)";
 
 fn main() -> ExitCode {
@@ -63,9 +64,9 @@ fn serve(args: &[String]) -> ExitCode {
             return usage();
         }
     };
-    if config.production && config.tls.is_none() {
+    if config.production && config.tls.is_none() && !config.behind_proxy {
         eprintln!(
-            "attention : sans --cert, place ce serveur derrière un proxy HTTPS (les sessions l'exigent)"
+            "attention : sans --cert, place ce serveur derrière un proxy HTTPS et ajoute --proxy"
         );
     }
     match webru_server::serve(config) {
@@ -87,6 +88,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
         Some("prod") => true,
         Some(other) => return Err(format!("WEBRU_MODE vaut `{other}` : debug ou prod attendu")),
     };
+    let mut behind_proxy = false;
     let mut database = None;
     let (mut cert, mut key) = (None, None);
     let mut args = args.iter();
@@ -97,6 +99,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
                 .ok_or(format!("{arg} : valeur manquante"))
         };
         match arg.as_str() {
+            "--proxy" => behind_proxy = true,
             "--db" => database = Some(value()?.into()),
             "--address" => address = value()?,
             "--debug" => production = false,
@@ -120,6 +123,7 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
             .map_err(|_| format!("adresse invalide : {address} (exemple : 127.0.0.1:8000)"))?,
         database,
         production,
+        behind_proxy,
         tls,
     })
 }

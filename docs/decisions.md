@@ -153,7 +153,7 @@ moteur dans d'autres langues que le français.
   Limite : `htmlspecialchars` protège le texte et les attributs entre guillemets, pas l'intérieur
   d'un `<script>` ni un lien `javascript:` ; la politique CSP ci-dessous sert alors de second rempart.
 - **CSRF** : un formulaire envoyé depuis un autre site est refusé ; cookies `SameSite=Lax`.
-- **Sessions** : identifiant de 256 bits, cookie `HttpOnly` (et `Secure` en production), identifiant
+- **Sessions** (D13) : identifiant de 256 bits, cookie `HttpOnly` (et `Secure` en production), identifiant
   inconnu jamais adopté, `session_regenerate()` à appeler lors d'une connexion.
 - **En-têtes** : `Content-Security-Policy` stricte (pas de JavaScript ni de style écrits dans la page).
 - **Fichiers** : seules quelques extensions sont servies ; jamais le code source, un fichier caché
@@ -209,8 +209,8 @@ $nombre = db_execute('DELETE FROM messages WHERE auteur = ?', [$nom])
 - `password_hash($mdp)` et `password_verify($mdp, $empreinte)`, comme en PHP, avec Argon2id.
 - `password_verify` accepte une `Option` : avec `None` (compte inconnu), il répond `false` dans le même
   temps, pour ne pas révéler quels comptes existent.
-- Au plus 4 calculs à la fois, pour qu'une rafale de connexions ne sature pas la mémoire. Pas encore de
-  blocage après plusieurs échecs.
+- Au plus 4 calculs à la fois, pour qu'une rafale de connexions ne sature pas la mémoire. Contre les
+  essais répétés : `rate_limit` (D12).
 - `random_token()` : 256 bits de hasard, pour un lien de réinitialisation par exemple.
 
 ## D11 — Partager du code entre fichiers (2026-12-24)
@@ -228,3 +228,27 @@ use 'outils/_dates'
 - **Deux fonctions du même nom** dans deux fichiers : erreur, avec le nom des deux fichiers. Des espaces
   de noms viendront avec les classes.
 - Les erreurs indiquent le fichier et la ligne où elles se produisent ; `$e['file']` dans un `catch`.
+
+## D12 — Limiter les tentatives (2026-12-24)
+
+```php
+if !rate_limit("connexion:{$request['ip']}:$nom", 10, 900) {
+    return 'Trop de tentatives : réessaie dans 15 minutes.'
+}
+```
+
+- `rate_limit($cle, $max, $secondes)` compte un essai et renvoie `false` au-delà de `$max` pendant la
+  durée. La clé est libre : connexion, formulaire de contact, envoi de courriel…
+- Mettre l'adresse du visiteur (`$request['ip']`) dans la clé. Avec le nom seul, n'importe qui pourrait
+  bloquer le compte de quelqu'un d'autre.
+- Compteurs en mémoire, de taille bornée : ils repartent à zéro au redémarrage du serveur.
+- Derrière un proxy, lancer avec `--proxy` : sinon tous les visiteurs ont l'adresse du proxy. Sans
+  proxy, ne pas mettre cette option : un visiteur pourrait s'inventer une adresse.
+
+## D13 — Sessions conservées (2026-12-24)
+
+- Les sessions sont dans `sessions.sqlite`, à côté de la base du site mais séparées d'elle : elles
+  survivent à un redémarrage, et les scripts n'y ont pas accès.
+- Le fichier ne contient que l'empreinte des identifiants : le voler ne permet pas de se connecter à la
+  place d'un visiteur. Le contenu des sessions, lui, n'est pas chiffré.
+- Une session inutilisée pendant 2 heures est oubliée.

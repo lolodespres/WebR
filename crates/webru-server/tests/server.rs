@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Request, Response};
 use tower::ServiceExt;
-use webru_server::{Config, MemoryStore, router, serve};
+use webru_server::{Config, MemoryStore, SessionStore, SqliteStore, router, serve};
 
 /// Un site temporaire, propre à chaque test.
 fn site(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
@@ -25,6 +26,7 @@ fn app(root: &Path, production: bool) -> axum::Router {
     let config = Config {
         root: root.to_path_buf(),
         database: None,
+        behind_proxy: false,
         address: "127.0.0.1:0".parse().unwrap(),
         production,
         tls: None,
@@ -216,6 +218,7 @@ fn developpement_reserve_a_cette_machine() {
     let config = Config {
         root: site("local", &[]),
         database: None,
+        behind_proxy: false,
         address: "0.0.0.0:0".parse().unwrap(),
         production: false,
         tls: None,
@@ -240,6 +243,7 @@ fn https_post_quantique() {
     let config = Config {
         root,
         database: None,
+        behind_proxy: false,
         address,
         production: true,
         tls: Some((cert, key)),
@@ -363,5 +367,70 @@ async fn fichiers_partages() {
         for text in expected {
             assert!(body.contains(text), "{path} : {body}");
         }
+    }
+}
+
+#[test]
+fn sessions_conservees_apres_redemarrage() {
+    use webru_runtime::{Data, Key, Text};
+    let folder = site("sessions-sqlite", &[]);
+    let path = folder.join("sessions.sqlite");
+    let id = "a".repeat(64);
+    let data = vec![
+        (
+            Key::Str(Text::trusted("nom")),
+            Data::Str(Text::untrusted("小明")),
+        ),
+        (
+            Key::Int(3),
+            Data::Option(Some(Box::new(Data::Float(f64::INFINITY)))),
+        ),
+    ];
+    SqliteStore::open(&path)
+        .unwrap()
+        .save(&id, data.clone())
+        .unwrap();
+
+    let store = SqliteStore::open(&path).unwrap();
+    let loaded = store.load(&id).unwrap().unwrap();
+    assert_eq!(loaded, data);
+    // La marque « à échapper » n'est pas perdue (`==` ne la compare pas).
+    assert!(matches!(&loaded[0].1, Data::Str(text) if text.is_untrusted()));
+    assert_eq!(store.load(&"b".repeat(64)).unwrap(), None);
+    store.delete(&id).unwrap();
+    assert_eq!(store.load(&id).unwrap(), None);
+
+    // L'identifiant n'apparaît pas dans les fichiers.
+    store.save(&id, data).unwrap();
+    for file in fs::read_dir(&folder).unwrap() {
+        let content = fs::read(file.unwrap().path()).unwrap();
+        assert!(!content.windows(64).any(|part| part == id.as_bytes()));
+    }
+}
+
+#[tokio::test]
+async fn adresse_du_visiteur() {
+    let root = site(
+        "adresse",
+        &[("index.wru", b"echo htmlspecialchars($request['ip'])")],
+    );
+    for (behind_proxy, expected) in [(false, "10.0.0.1"), (true, "2.2.2.2")] {
+        let config = Config {
+            root: root.clone(),
+            database: None,
+            behind_proxy,
+            address: "127.0.0.1:0".parse().unwrap(),
+            production: false,
+            tls: None,
+        };
+        let app = router(&config, MemoryStore::default()).unwrap();
+        // Le visiteur a envoyé un faux « 1.1.1.1 », le proxy a ajouté la vraie adresse.
+        let mut request = Request::get("/")
+            .header("x-forwarded-for", "1.1.1.1, 2.2.2.2")
+            .body(Body::empty())
+            .unwrap();
+        let peer: SocketAddr = "10.0.0.1:5000".parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        assert_eq!(send(&app, request).await.1, expected);
     }
 }

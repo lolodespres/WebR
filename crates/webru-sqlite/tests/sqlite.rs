@@ -148,4 +148,6 @@ fn dossier_prive() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o700);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }

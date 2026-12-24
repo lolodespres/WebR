@@ -17,6 +17,10 @@ fn inscrire(string $nom, string $motDePasse): string {
 }
 
 fn connecter(string $nom, string $motDePasse): string {
+    // 10 essais par quart d'heure, pour ce nom depuis cette adresse
+    if !rate_limit("connexion:{$request['ip']}:$nom", 10, 900) {
+        return 'Trop de tentatives : réessaie dans 15 minutes.'
+    }
     $empreinte = None
     foreach db_query('SELECT mot_de_passe FROM membres WHERE nom = ?', [$nom]) as $membre {
         $empreinte = Some($membre['mot_de_passe'])

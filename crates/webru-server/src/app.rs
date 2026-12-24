@@ -1,13 +1,14 @@
 //! Le traitement d'une requête, de l'adresse demandée à la réponse.
 
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{self, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
@@ -47,14 +48,15 @@ struct App {
     /// Cookies réservés au HTTPS.
     secure: bool,
     https: bool,
+    behind_proxy: bool,
     store: Box<dyn SessionStore>,
     locks: SessionLocks,
     scripts: Arc<Semaphore>,
 }
 
-/// Construit l'application, avec le stockage de sessions choisi.
-pub fn router(config: &Config, store: impl SessionStore) -> Result<Router, String> {
-    let root = config
+/// Le vrai chemin du dossier du site, s'il existe.
+pub fn site_root(config: &Config) -> Result<PathBuf, String> {
+    config
         .root
         .canonicalize()
         .ok()
@@ -66,7 +68,12 @@ pub fn router(config: &Config, store: impl SessionStore) -> Result<Router, Strin
                 config.root.display(),
                 here.display()
             )
-        })?;
+        })
+}
+
+/// Construit l'application, avec le stockage de sessions choisi.
+pub fn router(config: &Config, store: impl SessionStore) -> Result<Router, String> {
+    let root = site_root(config)?;
     let app = App {
         database: config
             .database
@@ -76,6 +83,7 @@ pub fn router(config: &Config, store: impl SessionStore) -> Result<Router, Strin
         production: config.production,
         secure: config.production || config.tls.is_some(),
         https: config.tls.is_some(),
+        behind_proxy: config.behind_proxy,
         store: Box::new(store),
         locks: SessionLocks::default(),
         scripts: Arc::new(Semaphore::new(MAX_SCRIPTS)),
@@ -155,9 +163,18 @@ async fn respond(app: Arc<App>, request: Request) -> Result<Response, Response> 
         }
     }
 
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+    let ip = visitor_ip(
+        peer.map(|info| info.0.ip()),
+        &parts.headers,
+        app.behind_proxy,
+    )
+    .map(|ip| ip.to_string())
+    .unwrap_or_default();
     let script_request = ScriptRequest {
         method: parts.method.to_string(),
         path,
+        ip,
         get,
         post,
         session: SessionData::new(),
@@ -188,6 +205,22 @@ fn is_cross_site(headers: &HeaderMap) -> bool {
     let origin = text_header(headers, header::ORIGIN);
     let origin_host = origin.split_once("://").map_or(origin, |(_, host)| host);
     !origin.is_empty() && origin_host != text_header(headers, header::HOST)
+}
+
+/// L'adresse du visiteur. `X-Forwarded-For` n'est lu que derrière un proxy déclaré : sinon, chacun
+/// pourrait s'inventer une adresse. Seule la dernière est sûre, c'est le proxy qui l'a ajoutée.
+fn visitor_ip(peer: Option<IpAddr>, headers: &HeaderMap, behind_proxy: bool) -> Option<IpAddr> {
+    if !behind_proxy {
+        return peer;
+    }
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|ip| ip.trim().parse().ok())
+        .or(peer)
 }
 
 fn text_header(headers: &HeaderMap, name: HeaderName) -> &str {

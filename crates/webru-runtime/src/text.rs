@@ -4,12 +4,14 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 
+use serde::{Deserialize, Serialize};
+
 /// `untrusted` : le texte contient des données venues de l'extérieur (formulaire, URL…).
 ///
 /// La marque se transmet à tout texte construit à partir de celui-ci. Seul un échappement
 /// (`htmlspecialchars`, `urlencode`) l'enlève. Le moteur refuse d'écrire un texte marqué dans
 /// une page HTML : l'oubli d'un échappement devient une erreur au lieu d'une faille XSS.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Text {
     content: String,
     untrusted: bool,

@@ -52,7 +52,8 @@ pub fn resolve(root: &Path, path: &str) -> Option<Resource> {
     let mut file = root.to_path_buf();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         // Un point au début : `..`, mais aussi `.git`, `.env`…
-        if segment.starts_with('.') || segment.contains(['\\', ':']) {
+        // Un `_` : fichier partagé, réservé à `use`.
+        if segment.starts_with(['.', '_']) || segment.contains(['\\', ':']) {
             return None;
         }
         file.push(segment);

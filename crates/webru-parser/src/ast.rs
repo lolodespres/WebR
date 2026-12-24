@@ -8,18 +8,30 @@ use webru_lexer::Span;
 pub const SUPERGLOBALS: [&str; 4] = ["session", "get", "post", "request"];
 
 /// Un script complet.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Program {
+    /// Les fichiers lus, celui du script en premier. Vide si le programme vient d'un simple texte.
+    pub files: Vec<SourceFile>,
+    /// Les `use '...'` du fichier. [`crate::load`] les remplace par les fonctions trouvées.
+    pub uses: Vec<(String, Span)>,
     /// Les fonctions, utilisables partout, même avant leur déclaration.
     pub functions: Vec<Function>,
     /// Les instructions hors de toute fonction.
     pub body: Block,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceFile {
+    pub name: String,
+    pub source: String,
+}
+
 pub type Block = Vec<Stmt>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
+    /// Numéro du fichier qui la déclare, dans [`Program::files`].
+    pub file: usize,
     pub name: String,
     pub params: Vec<Param>,
     /// `None` : la fonction ne renvoie rien.

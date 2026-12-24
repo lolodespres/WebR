@@ -59,7 +59,14 @@ fn end_position(text: &str) -> Span {
 }
 
 /// Le texte d'une erreur, avec la ligne fautive et un `^` sous la colonne.
+///
+/// Un message peut citer une donnée du visiteur : sans nettoyage, un retour à la ligne lui
+/// permettrait d'écrire de fausses lignes dans les logs.
 pub fn format_error(path: &str, source: &str, span: Span, message: &str) -> String {
+    let message: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let mut text = format!("{path}:{}:{} : erreur : {message}\n", span.line, span.col);
     if let Some(line) = source.lines().nth(span.line.saturating_sub(1)) {
         // Un caractère chinois occupe deux colonnes à l'écran, un accent combiné aucune.

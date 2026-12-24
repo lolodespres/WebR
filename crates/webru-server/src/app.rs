@@ -12,7 +12,6 @@ use axum::http::header::{self, HeaderName};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
 use tokio::sync::Semaphore;
-use webru_parser::{Program, Span, decode_source, format_error};
 use webru_runtime::{Request as ScriptRequest, SessionData};
 use webru_sqlite::SqliteDatabase;
 
@@ -242,12 +241,7 @@ impl App {
         mut request: ScriptRequest,
         cookie: Option<&str>,
     ) -> Result<Response, String> {
-        let name = file
-            .strip_prefix(&self.root)
-            .unwrap_or(file)
-            .display()
-            .to_string();
-        let (source, program) = load(file, &name)?;
+        let program = webru_parser::load(&self.root, file, Path::new(""))?;
 
         // Un identifiant inconnu n'est jamais adopté : un attaquant ne peut pas imposer le sien.
         let mut id = None;
@@ -262,16 +256,7 @@ impl App {
         let mut output = Vec::new();
         // En cas d'erreur, ni page à moitié écrite ni session à moitié modifiée.
         let result = webru_runtime::handle(&program, &request, &mut database, &mut output)
-            .map_err(|err| {
-                let mut details = describe(&name, &source, err.span, &err.message);
-                let mut cause = err.cause;
-                while let Some(err) = cause {
-                    details.push_str("cause : ");
-                    details.push_str(&describe(&name, &source, err.span, &err.message));
-                    cause = err.cause;
-                }
-                details
-            })?;
+            .map_err(|err| err.describe(&program))?;
 
         let status =
             StatusCode::from_u16(result.status).map_err(|err| format!("code HTTP : {err}"))?;
@@ -340,22 +325,4 @@ impl App {
         };
         page(StatusCode::INTERNAL_SERVER_ERROR, HTML, body)
     }
-}
-
-fn load(file: &Path, name: &str) -> Result<(String, Program), String> {
-    let bytes = fs::read(file).map_err(|err| format!("{name} : {err}"))?;
-    let source = decode_source(&bytes).map_err(|err| describe(name, "", err.span, &err.message))?;
-    let program = webru_parser::parse(&source)
-        .map_err(|err| describe(name, &source, err.span, &err.message))?;
-    Ok((source, program))
-}
-
-/// Un message peut citer une donnée du visiteur : sans ce nettoyage, un retour à la ligne lui
-/// permettrait d'écrire de fausses lignes dans les logs.
-fn describe(name: &str, source: &str, span: Span, message: &str) -> String {
-    let message: String = message
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    format_error(name, source, span, &message)
 }

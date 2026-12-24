@@ -98,7 +98,7 @@ une autre machine.
 Encore ouvert : comment une fonction annonce qu'elle peut échouer (exceptions implicites comme en
 PHP, ou type visible `Result<T, Erreur>` dans la signature). La v0.1 utilise des exceptions implicites.
 
-En v0.1, `$e` est un tableau : `$e['message']`, `$e['line']` et `$e['cause']` (une `Option`).
+En v0.1, `$e` est un tableau : `$e['message']`, `$e['file']`, `$e['line']` et `$e['cause']` (une `Option`).
 
 ## D5 — Règles d'exécution de la v0.1 (2026-12-24)
 
@@ -212,3 +212,19 @@ $nombre = db_execute('DELETE FROM messages WHERE auteur = ?', [$nom])
 - Au plus 4 calculs à la fois, pour qu'une rafale de connexions ne sature pas la mémoire. Pas encore de
   blocage après plusieurs échecs.
 - `random_token()` : 256 bits de hasard, pour un lien de réinitialisation par exemple.
+
+## D11 — Partager du code entre fichiers (2026-12-24)
+
+```php
+use '_commun'          // charge _commun.wru, dans le même dossier
+use 'outils/_dates'
+```
+
+- **Un fichier partagé ne contient que des fonctions.** L'utiliser n'exécute rien et ne crée aucune
+  variable : l'ordre des `use` ne compte pas, et un même fichier n'est chargé qu'une fois.
+- **Chemin fixe**, jamais une variable : un visiteur ne peut pas choisir le fichier chargé (la faille
+  classique du `include $page` de PHP). Rien n'est lu hors du dossier du site.
+- **Un nom qui commence par `_`** (fichier ou dossier) n'est jamais servi aux visiteurs.
+- **Deux fonctions du même nom** dans deux fichiers : erreur, avec le nom des deux fichiers. Des espaces
+  de noms viendront avec les classes.
+- Les erreurs indiquent le fichier et la ligne où elles se produisent ; `$e['file']` dans un `catch`.

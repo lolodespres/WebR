@@ -1,0 +1,25 @@
+// Fonctions partagées par les pages : `use '_commun'`. Le `_` empêche un visiteur d'ouvrir ce fichier.
+
+// Les étapes de construction de la base, dans l'ordre. Pour la faire évoluer : ajouter une ligne à
+// la fin, ne jamais modifier les précédentes.
+fn preparerBase() {
+    db_migrate([
+        'CREATE TABLE messages (id INTEGER PRIMARY KEY, auteur TEXT NOT NULL, texte TEXT NOT NULL) STRICT',
+        'CREATE TABLE membres (id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL) STRICT',
+    ])
+}
+
+// $contenu est du HTML déjà prêt : les textes des visiteurs y sont passés par `htmlspecialchars`
+fn page(string $titre, string $contenu): string {
+    return "<!DOCTYPE html>
+<html lang='fr'>
+<head>
+    <title>$titre</title>
+    <link rel='stylesheet' href='/style.css'>
+</head>
+<body>
+    <h1>$titre</h1>
+    $contenu
+</body>
+</html>"
+}

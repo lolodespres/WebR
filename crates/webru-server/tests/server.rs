@@ -324,3 +324,44 @@ async fn base_de_donnees() {
         404
     );
 }
+
+#[tokio::test]
+async fn fichiers_partages() {
+    let files: &[(&str, &[u8])] = &[
+        ("index.wru", b"use '_a'\necho a(), b()"),
+        ("_a.wru", b"use '_b'\nfn a(): string { return 'a' }"),
+        // Les deux fichiers s'utilisent l'un l'autre.
+        ("_b.wru", b"use '_a.wru'\nfn b(): string { return 'b' }\n\nfn div(int $n): float { return 1 / $n }\nfn attrape(): string { return to_string(div(0)) } catch $e { return $e['file'] . $e['line'] }"),
+        ("erreur.wru", b"use '_a'\n\n\n\necho div(0) or fail 'rate'"),
+        ("argument.wru", b"use '_a'\necho div('x')"),
+        ("attrape.wru", b"use '_b'\necho attrape()"),
+        ("_actif.wru", b"echo 'surprise'"),
+        ("actif.wru", b"use '_actif'"),
+        ("double.wru", b"use '_a'\nfn a() { }"),
+        ("dehors.wru", b"use '../partage/index'"),
+        ("absolu.wru", b"use '/etc/passwd'"),
+        ("absent.wru", b"echo 1\nuse '_rien'"),
+    ];
+    let root = site("partages", files);
+    site("partage", &[("index.wru", b"")]);
+    let app = app(&root, false);
+    assert_eq!(send(&app, get("/", "")).await.1, "ab");
+    assert_eq!(send(&app, get("/attrape", "")).await.1, "_b.wru4");
+    assert_eq!(send(&app, get("/_a", "")).await.0.status(), 404);
+    // Chaque erreur désigne le bon fichier.
+    for (path, expected) in [
+        ("/erreur", &["erreur.wru:5:6", "_b.wru:4:"][..]),
+        ("/argument", &["argument.wru:2:6"]),
+        ("/actif", &["_actif.wru:1:1", "que des fonctions"]),
+        ("/double", &["déjà déclarée"]),
+        ("/dehors", &["dehors.wru:1:5", "en dehors"]),
+        ("/absolu", &["relatif"]),
+        ("/absent", &["absent.wru:2:5", "introuvable"]),
+    ] {
+        let (response, body) = send(&app, get(path, "")).await;
+        assert_eq!(response.status(), 500, "{path}");
+        for text in expected {
+            assert!(body.contains(text), "{path} : {body}");
+        }
+    }
+}

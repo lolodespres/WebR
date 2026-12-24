@@ -1,11 +1,8 @@
 // Un livre d'or partagé : `cargo webru serve examples/site`, puis http://127.0.0.1:8000
 
-// Les étapes de construction de la base, dans l'ordre. Pour la faire évoluer : ajouter une ligne à
-// la fin (les mêmes dans membres.wru), ne jamais modifier les précédentes.
-db_migrate([
-    'CREATE TABLE messages (id INTEGER PRIMARY KEY, auteur TEXT NOT NULL, texte TEXT NOT NULL) STRICT',
-    'CREATE TABLE membres (id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL) STRICT',
-])
+use '_commun'
+
+preparerBase()
 
 $auteur = $session['nom'] ?? 'Anonyme'
 
@@ -28,19 +25,10 @@ foreach db_query('SELECT auteur, texte FROM messages ORDER BY id DESC LIMIT 50')
 }
 
 $nom = htmlspecialchars($auteur)
-echo "<!DOCTYPE html>
-<html lang='fr'>
-<head>
-    <title>Livre d'or webRu</title>
-    <link rel='stylesheet' href='/style.css'>
-</head>
-<body>
-    <h1>Livre d'or</h1>
+echo page("Livre d'or", "
     <p>Tu écris en tant que <strong>$nom</strong>. <a href='/membres'>Espace membres</a></p>
     <form method='post'>
         <input name='message' required autofocus>
         <button>Envoyer</button>
     </form>
-    <ul>$liste</ul>
-</body>
-</html>"
+    <ul>$liste</ul>")

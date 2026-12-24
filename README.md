@@ -18,7 +18,7 @@ Projet personnel et fil rouge pour apprendre Rust. Vision complète :
 | Interpréteur v0.1 | fait |
 | Intégration web (`axum`, `$session`, HTTPS post-quantique) | fait |
 | Base de données SQLite, mots de passe | fait |
-| Partage de code entre pages | à faire |
+| Partage de code entre pages (`use`) | fait |
 | Classes, vérification des types avant exécution | à faire |
 | Bibliothèque standard, éditions | à faire |
 

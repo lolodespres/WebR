@@ -1,9 +1,8 @@
 // Inscription, connexion et déconnexion
 
-db_migrate([
-    'CREATE TABLE messages (id INTEGER PRIMARY KEY, auteur TEXT NOT NULL, texte TEXT NOT NULL) STRICT',
-    'CREATE TABLE membres (id INTEGER PRIMARY KEY, nom TEXT NOT NULL UNIQUE, mot_de_passe TEXT NOT NULL) STRICT',
-])
+use '_commun'
+
+preparerBase()
 
 fn inscrire(string $nom, string $motDePasse): string {
     if $nom == '' || strlen($motDePasse) < 12 {
@@ -65,16 +64,7 @@ if array_key_exists('nom', $session) {
     </form>"
 }
 
-echo "<!DOCTYPE html>
-<html lang='fr'>
-<head>
-    <title>Espace membres</title>
-    <link rel='stylesheet' href='/style.css'>
-</head>
-<body>
-    <h1>Espace membres</h1>
+echo page('Espace membres', "
     <p>$erreur</p>
     $contenu
-    <p><a href='/'>Retour au livre d'or</a></p>
-</body>
-</html>"
+    <p><a href='/'>Retour au livre d'or</a></p>")

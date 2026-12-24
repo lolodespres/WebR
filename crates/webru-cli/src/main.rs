@@ -13,7 +13,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use webru_parser::{Span, decode_source, format_error};
+use webru_parser::{Program, decode_source, format_error};
 use webru_server::Config;
 use webru_sqlite::SqliteDatabase;
 
@@ -41,16 +41,12 @@ fn main() -> ExitCode {
     let [_, path] = args.as_slice() else {
         return usage();
     };
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            eprintln!("impossible de lire {path} : {err}");
-            return ExitCode::FAILURE;
+    match action(Path::new(path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{}", message.trim_end());
+            ExitCode::FAILURE
         }
-    };
-    match decode_source(&bytes) {
-        Ok(source) => action(path, &source),
-        Err(err) => report_error(path, "", err.span, &err.message),
     }
 }
 
@@ -128,63 +124,52 @@ fn serve_config(args: &[String], mode: Option<String>) -> Result<Config, String>
     })
 }
 
-fn run_script(path: &str, source: &str) -> ExitCode {
-    let program = match webru_parser::parse(source) {
-        Ok(program) => program,
-        Err(err) => return report_error(path, source, err.span, &err.message),
-    };
+/// Le dossier d'un script : il délimite aussi ce que `use` peut atteindre.
+fn folder(path: &Path) -> &Path {
+    match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
+
+fn load(path: &Path) -> Result<Program, String> {
+    webru_parser::load(folder(path), path, path.parent().unwrap_or(Path::new("")))
+}
+
+fn run_script(path: &Path) -> Result<(), String> {
+    let program = load(path)?;
     let mut output = BufWriter::new(io::stdout());
-    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
-    let mut database = SqliteDatabase::new(SqliteDatabase::default_path(folder), None);
+    let mut database = SqliteDatabase::new(SqliteDatabase::default_path(folder(path)), None);
     let request = webru_runtime::Request::default();
     let result = webru_runtime::handle(&program, &request, &mut database, &mut output);
     // Avant d'afficher une erreur : ce que le script a déjà écrit doit apparaître en premier.
-    if let Err(err) = output.flush() {
-        eprintln!("écriture impossible : {err}");
-        return ExitCode::FAILURE;
-    }
-    let Err(err) = result else {
-        return ExitCode::SUCCESS;
-    };
-    eprintln!();
-    let code = report_error(path, source, err.span, &err.message);
-    let mut cause = err.cause;
-    while let Some(err) = cause {
-        eprint!("cause : ");
-        let _ = report_error(path, source, err.span, &err.message);
-        cause = err.cause;
-    }
-    code
+    output
+        .flush()
+        .map_err(|err| format!("écriture impossible : {err}"))?;
+    result.map_err(|err| format!("\n{}", err.describe(&program)))?;
+    Ok(())
 }
 
-fn check_script(path: &str, source: &str) -> ExitCode {
-    match webru_parser::parse(source) {
-        Ok(_) => {
-            println!("{path} : syntaxe correcte");
-            ExitCode::SUCCESS
-        }
-        Err(err) => report_error(path, source, err.span, &err.message),
-    }
+fn check_script(path: &Path) -> Result<(), String> {
+    load(path)?;
+    println!("{} : syntaxe correcte", path.display());
+    Ok(())
 }
 
-fn print_tokens(path: &str, source: &str) -> ExitCode {
-    match webru_lexer::tokenize(source) {
-        Ok(tokens) => {
-            for token in tokens {
-                println!(
-                    "{:>4}:{:<3} {:?}",
-                    token.span.line, token.span.col, token.kind
-                );
-            }
-            ExitCode::SUCCESS
-        }
-        Err(err) => report_error(path, source, err.span, &err.message),
+fn print_tokens(path: &Path) -> Result<(), String> {
+    let name = path.display().to_string();
+    let bytes = fs::read(path).map_err(|err| format!("{name} : {err}"))?;
+    let source =
+        decode_source(&bytes).map_err(|err| format_error(&name, "", err.span, &err.message))?;
+    let tokens = webru_lexer::tokenize(&source)
+        .map_err(|err| format_error(&name, &source, err.span, &err.message))?;
+    for token in tokens {
+        println!(
+            "{:>4}:{:<3} {:?}",
+            token.span.line, token.span.col, token.kind
+        );
     }
-}
-
-fn report_error(path: &str, source: &str, span: Span, message: &str) -> ExitCode {
-    eprint!("{}", format_error(path, source, span, message));
-    ExitCode::FAILURE
+    Ok(())
 }
 
 #[cfg(test)]

@@ -79,6 +79,8 @@ enum Flow {
 
 /// Les variables d'un appel : nom -> index dans l'arène.
 struct Frame<'p> {
+    /// Fichier du code en cours.
+    file: usize,
     /// Taille de l'arène au début de l'appel.
     base: usize,
     slots: HashMap<&'p str, usize>,
@@ -86,6 +88,7 @@ struct Frame<'p> {
 
 /// `'p` : la durée de vie du programme. L'interpréteur emprunte l'AST sans le copier.
 struct Interpreter<'p, 'o> {
+    program: &'p Program,
     functions: HashMap<&'p str, &'p Function>,
     arena: Vec<Value>,
     frame: Frame<'p>,
@@ -110,18 +113,18 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         let mut functions = HashMap::new();
         for function in &program.functions {
             if builtins::exists(&function.name) {
-                return error(
-                    function.span,
-                    format!("`{}` est déjà une fonction native", function.name),
-                );
+                let message = format!("`{}` est déjà une fonction native", function.name);
+                return Err(RuntimeError::new(function.span, message).in_file(function.file));
             }
             functions.insert(function.name.as_str(), function);
         }
         Ok(Interpreter {
+            program,
             functions,
             // Les superglobales occupent les premières cases.
             arena: request.superglobals().into(),
             frame: Frame {
+                file: 0,
                 base: SUPERGLOBALS.len(),
                 slots: HashMap::new(),
             },
@@ -513,6 +516,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
                 return Err(RuntimeError {
                     message: message.to_string(),
                     span,
+                    file: None,
                     cause,
                 });
             }
@@ -596,11 +600,15 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         }
 
         let new_frame = Frame {
+            file: function.file,
             base: self.arena.len(),
             slots: HashMap::new(),
         };
+        let caller_file = self.frame.file;
         let caller = std::mem::replace(&mut self.frame, new_frame);
-        let result = self.call_body(function, args, span);
+        let result = self
+            .call_body(function, args, span, caller_file)
+            .map_err(|err| err.in_file(function.file));
         self.arena.truncate(self.frame.base);
         self.frame = caller;
         result
@@ -612,6 +620,7 @@ impl<'p, 'o> Interpreter<'p, 'o> {
         function: &'p Function,
         args: Vec<Value>,
         span: Span,
+        caller_file: usize,
     ) -> Result<Option<Value>> {
         let name = &function.name;
         let mut args = args.into_iter();
@@ -629,13 +638,15 @@ impl<'p, 'o> Interpreter<'p, 'o> {
                         param.name, param.ty
                     ),
                 )
+                .in_file(caller_file) // l'argument fautif est chez l'appelant
             })?;
             self.declare(&param.name, value);
         }
 
         let flow = match (self.block(&function.body), &function.catch) {
             (Err(err), Some(catch)) => {
-                self.declare(&catch.variable, error_value(&err));
+                let err = err.in_file(function.file);
+                self.declare(&catch.variable, error_value(&err, self.program));
                 self.block(&catch.body)?
             }
             (result, _) => result?,
@@ -712,13 +723,15 @@ fn missing_key(key: &Key) -> String {
     format!("la clé {key} n'existe pas dans le tableau")
 }
 
-/// La valeur reçue par `catch $e` : `['message' => ..., 'line' => ..., 'cause' => Option]`.
-fn error_value(err: &RuntimeError) -> Value {
+/// La valeur reçue par `catch $e` : `['message' => ..., 'file' => ..., 'line' => ..., 'cause' => Option]`.
+fn error_value(err: &RuntimeError, program: &Program) -> Value {
     let mut array = Array::new();
     let mut set = |key: &str, value| array.insert(Key::Str(Text::trusted(key)), value);
     // Un message peut citer une donnée du visiteur : jamais de confiance.
     let message = |err: &RuntimeError| Value::text(Text::untrusted(err.message.as_str()));
     set("message", message(err));
+    let file = err.file.and_then(|file| program.files.get(file));
+    set("file", Value::str(file.map_or("", |file| &file.name)));
     set("line", Value::Int(err.span.line as i64));
     set(
         "cause",

@@ -203,6 +203,7 @@ impl Parser {
 
     fn program(mut self) -> Result<Program> {
         let mut functions: Vec<Function> = Vec::new();
+        let mut uses = Vec::new();
         let mut body = Vec::new();
         while *self.peek() != TokenKind::Eof {
             if self.eat(&TokenKind::Newline) {
@@ -218,12 +219,40 @@ impl Parser {
                     );
                 }
                 functions.push(function);
+            } else if self.is_use() {
+                uses.push(self.use_path()?);
             } else {
                 body.push(self.statement()?);
             }
             self.end_of_statement()?;
         }
-        Ok(Program { functions, body })
+        Ok(Program {
+            files: Vec::new(),
+            uses,
+            functions,
+            body,
+        })
+    }
+
+    /// `use` suivi d'une chaîne. Comme `catch`, ce n'est pas un mot réservé.
+    fn is_use(&self) -> bool {
+        self.is_word(0, "use") && matches!(self.peek_at(1), TokenKind::Str(_))
+    }
+
+    /// Le chemin est un texte fixe : on sait quels fichiers forment un site sans l'exécuter, et un
+    /// visiteur ne peut jamais choisir le fichier chargé.
+    fn use_path(&mut self) -> Result<(String, Span)> {
+        self.advance();
+        let span = self.span();
+        let path = match self.peek() {
+            TokenKind::Str(parts) => match parts.as_slice() {
+                [StrPart::Lit(path)] => path.clone(),
+                _ => return error(span, "`use` attend un texte fixe, sans variable"),
+            },
+            _ => return self.unexpected("un chemin"),
+        };
+        self.advance();
+        Ok((path, span))
     }
 
     fn function(&mut self) -> Result<Function> {
@@ -281,6 +310,7 @@ impl Parser {
         self.context = Context::Script;
 
         Ok(Function {
+            file: 0,
             name,
             params,
             return_type,
@@ -378,6 +408,12 @@ impl Parser {
                 return error(
                     span,
                     "une fonction se déclare au premier niveau du script, pas dans un bloc",
+                );
+            }
+            TokenKind::Ident(_) if self.is_use() => {
+                return error(
+                    span,
+                    "`use` s'écrit au premier niveau du script, pas dans un bloc",
                 );
             }
             TokenKind::Echo => {
@@ -860,6 +896,15 @@ mod tests {
         assert!(message("fn f(): int { return }").contains("renvoyer"));
         assert!(message("fn f(truc $a) { }").contains("type inconnu"));
         assert!(message("if true { fn f() { } }").contains("premier niveau"));
+    }
+
+    #[test]
+    fn use_chemin_fixe() {
+        let program = parse("use '_a'\necho 1").unwrap();
+        assert_eq!(program.uses[0].0, "_a");
+        assert!(message("use \"_$a\"").contains("texte fixe"));
+        assert!(message("use '_a' . 'b'").contains("retour à la ligne"));
+        assert!(message("if true { use '_a' }").contains("premier niveau"));
     }
 
     #[test]

@@ -1,6 +1,19 @@
 //! # webru-runtime
 //!
-//! Troisième étape : exécuter l'AST (interpréteur « tree-walk » en v0.1).
+//! Troisième étape : exécuter l'AST en le parcourant (interpréteur « tree-walk »).
 //!
-//! Prévu : arène mémoire par requête (`Vec<Value>` + index `usize`), valeurs
-//! typées dont `Option<T>`, fonctions natives, puis serveur HTTP et `$session`.
+//! ```
+//! let program = webru_parser::parse("echo 1 + 2").unwrap();
+//! let mut output = Vec::new();
+//! webru_runtime::run(&program, &mut output).unwrap();
+//! assert_eq!(output, b"3");
+//! ```
+
+mod array;
+mod builtins;
+mod error;
+mod interpreter;
+mod value;
+
+pub use error::RuntimeError;
+pub use interpreter::run;

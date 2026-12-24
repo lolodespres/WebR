@@ -11,3 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 webru-lexer = { path = "../webru-lexer" }
+webru-parser = { path = "../webru-parser" }
+webru-runtime = { path = "../webru-runtime" }

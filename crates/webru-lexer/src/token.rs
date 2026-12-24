@@ -1,5 +1,7 @@
 //! Définition des jetons (tokens) produits par le lexer.
 
+use std::fmt;
+
 /// Position d'un jeton dans le fichier source (ligne et colonne, comptées à partir de 1).
 ///
 /// `Copy` : une `Span` est petite (deux entiers), on la copie au lieu de la « déplacer ».
@@ -161,7 +163,101 @@ impl TokenKind {
     ///
     /// `false` pour tout le reste.
     pub fn is_continuation(&self) -> bool {
-        todo!("is_continuation({self:?})")
+        matches!(
+            self,
+            TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Star
+                | TokenKind::Slash
+                | TokenKind::Percent
+                | TokenKind::Dot
+                | TokenKind::Assign
+                | TokenKind::PlusAssign
+                | TokenKind::MinusAssign
+                | TokenKind::DotAssign
+                | TokenKind::EqEq
+                | TokenKind::NotEq
+                | TokenKind::Lt
+                | TokenKind::LtEq
+                | TokenKind::Gt
+                | TokenKind::GtEq
+                | TokenKind::AndAnd
+                | TokenKind::OrOr
+                | TokenKind::Bang
+                | TokenKind::QuestionQuestion
+                | TokenKind::Arrow
+                | TokenKind::QuestionArrow
+                | TokenKind::FatArrow
+                | TokenKind::ColonColon
+                | TokenKind::Comma
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Newline
+        )
+    }
+}
+
+/// Description lisible d'un jeton, pour les messages d'erreur.
+impl fmt::Display for TokenKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let symbol = match self {
+            TokenKind::Int(value) => return write!(f, "`{value}`"),
+            TokenKind::Float(value) => return write!(f, "`{value}`"),
+            TokenKind::Str(_) => return write!(f, "une chaîne"),
+            TokenKind::Variable(name) => return write!(f, "`${name}`"),
+            TokenKind::Ident(name) => return write!(f, "`{name}`"),
+            TokenKind::Newline => return write!(f, "fin de ligne"),
+            TokenKind::Eof => return write!(f, "fin du fichier"),
+            TokenKind::Fn => "fn",
+            TokenKind::Return => "return",
+            TokenKind::If => "if",
+            TokenKind::Else => "else",
+            TokenKind::ElseIf => "elseif",
+            TokenKind::While => "while",
+            TokenKind::Foreach => "foreach",
+            TokenKind::As => "as",
+            TokenKind::Break => "break",
+            TokenKind::Continue => "continue",
+            TokenKind::Echo => "echo",
+            TokenKind::True => "true",
+            TokenKind::False => "false",
+            TokenKind::SomeKw => "Some",
+            TokenKind::NoneKw => "None",
+            TokenKind::LParen => "(",
+            TokenKind::RParen => ")",
+            TokenKind::LBrace => "{",
+            TokenKind::RBrace => "}",
+            TokenKind::LBracket => "[",
+            TokenKind::RBracket => "]",
+            TokenKind::Comma => ",",
+            TokenKind::Colon => ":",
+            TokenKind::Plus => "+",
+            TokenKind::Minus => "-",
+            TokenKind::Star => "*",
+            TokenKind::Slash => "/",
+            TokenKind::Percent => "%",
+            TokenKind::Dot => ".",
+            TokenKind::Assign => "=",
+            TokenKind::PlusAssign => "+=",
+            TokenKind::MinusAssign => "-=",
+            TokenKind::DotAssign => ".=",
+            TokenKind::EqEq => "==",
+            TokenKind::NotEq => "!=",
+            TokenKind::Lt => "<",
+            TokenKind::LtEq => "<=",
+            TokenKind::Gt => ">",
+            TokenKind::GtEq => ">=",
+            TokenKind::AndAnd => "&&",
+            TokenKind::OrOr => "||",
+            TokenKind::Bang => "!",
+            TokenKind::QuestionQuestion => "??",
+            TokenKind::Arrow => "->",
+            TokenKind::QuestionArrow => "?->",
+            TokenKind::FatArrow => "=>",
+            TokenKind::ColonColon => "::",
+        };
+        write!(f, "`{symbol}`")
     }
 }
 

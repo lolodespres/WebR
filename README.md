@@ -11,9 +11,9 @@ Projet personnel et fil rouge pour apprendre Rust. Vision complète :
 | Étape | État |
 |---|---|
 | Initialisation (dépôt, workspace Cargo) | fait |
-| Lexer | en cours |
-| Parser (AST) | à faire |
-| Interpréteur v0.1 | à faire |
+| Lexer | fait |
+| Parser (AST) | fait |
+| Interpréteur v0.1 | fait |
 | Intégration web (`axum`, `$session`) | à faire |
 | Bibliothèque standard, éditions | à faire |
 
@@ -32,6 +32,8 @@ examples/          scripts webRu (.wru)
 ## Commandes
 
 ```sh
+cargo webru run examples/bases.wru           # exécute un script
+cargo webru check examples/bases.wru         # vérifie seulement la syntaxe
 cargo test                                   # tous les tests
 cargo test -p webru-lexer nombres            # les tests dont le nom contient « nombres »
 cargo webru tokens examples/bienvenue.wru    # affiche les jetons d'un script

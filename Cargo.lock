@@ -7,6 +7,8 @@ name = "webru-cli"
 version = "0.1.0"
 dependencies = [
  "webru-lexer",
+ "webru-parser",
+ "webru-runtime",
 ]
 
 [[package]]
@@ -16,7 +18,13 @@ version = "0.1.0"
 [[package]]
 name = "webru-parser"
 version = "0.1.0"
+dependencies = [
+ "webru-lexer",
+]
 
 [[package]]
 name = "webru-runtime"
 version = "0.1.0"
+dependencies = [
+ "webru-parser",
+]

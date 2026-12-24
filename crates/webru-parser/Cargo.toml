@@ -4,3 +4,6 @@ description = "Parser de webRu : jetons -> arbre syntaxique (AST)"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+webru-lexer = { path = "../webru-lexer" }

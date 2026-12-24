@@ -3,5 +3,13 @@
 //! Deuxième étape du moteur : transformer la suite de jetons produite par
 //! `webru-lexer` en **arbre syntaxique abstrait** (AST).
 //!
-//! Prévu pour la v0.1 : expressions avec priorités d'opérateurs, instructions
-//! (`echo`, affectation, `if`, `while`, `foreach`), fonctions typées, `Option<T>`.
+//! ```
+//! let program = webru_parser::parse("echo 1 + 2").unwrap();
+//! assert_eq!(program.body.len(), 1);
+//! ```
+
+pub mod ast;
+mod parser;
+
+pub use parser::{ParseError, parse};
+pub use webru_lexer::Span;

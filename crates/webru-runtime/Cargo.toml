@@ -4,3 +4,6 @@ description = "Interpréteur de webRu : exécution de l'AST, arène mémoire, se
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+webru-parser = { path = "../webru-parser" }

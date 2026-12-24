@@ -381,7 +381,7 @@ impl Lexer {
             None => false,
         };
         if !debut_valide {
-            return self.error(span, "Invalid variable name");
+            return self.error(span, "nom de variable attendu après `$` (exemple : `$nom`)");
         }
         Ok(TokenKind::Variable(self.read_ident()))
     }
@@ -393,7 +393,37 @@ impl Lexer {
     ///   chiffre** (`1.` suivi d'autre chose reste `Int(1)` puis `Dot`) ;
     /// - un entier qui ne tient pas dans un `i64` → erreur (pas de panique !).
     fn lex_number(&mut self) -> Result<TokenKind, LexError> {
-        todo!("lex_number")
+        let span = self.span();
+        let mut text = String::new();
+        self.read_digits(&mut text);
+        let is_float =
+            self.peek() == Some('.') && self.peek_next().is_some_and(|c| c.is_ascii_digit());
+        if is_float {
+            self.advance();
+            text.push('.');
+            self.read_digits(&mut text);
+            return match text.parse() {
+                Ok(value) => Ok(TokenKind::Float(value)),
+                Err(_) => self.error(span, format!("nombre invalide : {text}")),
+            };
+        }
+        match text.parse() {
+            Ok(value) => Ok(TokenKind::Int(value)),
+            Err(_) => self.error(
+                span,
+                format!("entier trop grand : {text} (maximum {})", i64::MAX),
+            ),
+        }
+    }
+
+    /// Ajoute à `text` les chiffres qui suivent, en sautant les `_`.
+    fn read_digits(&mut self, text: &mut String) {
+        while let Some(c @ ('0'..='9' | '_')) = self.peek() {
+            if c != '_' {
+                text.push(c);
+            }
+            self.advance();
+        }
     }
 
     /// Lit un opérateur ou un délimiteur. Le caractère courant n'est ni un espace,
@@ -404,7 +434,56 @@ impl Lexer {
     /// Le `;` donne une erreur dont le message contient « point-virgule ». Tout autre caractère
     /// inconnu : erreur aussi.
     fn lex_operator(&mut self) -> Result<TokenKind, LexError> {
-        todo!("lex_operator")
+        let span = self.span();
+        let Some(c) = self.advance() else {
+            return self.error(span, "fin de fichier inattendue");
+        };
+        let kind = match c {
+            '(' => TokenKind::LParen,
+            ')' => TokenKind::RParen,
+            '{' => TokenKind::LBrace,
+            '}' => TokenKind::RBrace,
+            '[' => TokenKind::LBracket,
+            ']' => TokenKind::RBracket,
+            ',' => TokenKind::Comma,
+            '*' => TokenKind::Star,
+            '/' => TokenKind::Slash,
+            '%' => TokenKind::Percent,
+            ':' if self.eat(':') => TokenKind::ColonColon,
+            ':' => TokenKind::Colon,
+            '+' if self.eat('=') => TokenKind::PlusAssign,
+            '+' => TokenKind::Plus,
+            '-' if self.eat('>') => TokenKind::Arrow,
+            '-' if self.eat('=') => TokenKind::MinusAssign,
+            '-' => TokenKind::Minus,
+            '.' if self.eat('=') => TokenKind::DotAssign,
+            '.' => TokenKind::Dot,
+            '=' if self.eat('=') => TokenKind::EqEq,
+            '=' if self.eat('>') => TokenKind::FatArrow,
+            '=' => TokenKind::Assign,
+            '!' if self.eat('=') => TokenKind::NotEq,
+            '!' => TokenKind::Bang,
+            '<' if self.eat('=') => TokenKind::LtEq,
+            '<' => TokenKind::Lt,
+            '>' if self.eat('=') => TokenKind::GtEq,
+            '>' => TokenKind::Gt,
+            '&' if self.eat('&') => TokenKind::AndAnd,
+            '|' if self.eat('|') => TokenKind::OrOr,
+            '?' if self.eat('?') => TokenKind::QuestionQuestion,
+            '?' if self.peek() == Some('-') && self.peek_next() == Some('>') => {
+                self.advance();
+                self.advance();
+                TokenKind::QuestionArrow
+            }
+            ';' => {
+                return self.error(
+                    span,
+                    "pas de point-virgule en webRu : le retour à la ligne termine l'instruction",
+                );
+            }
+            _ => return self.error(span, format!("caractère inattendu : `{c}`")),
+        };
+        Ok(kind)
     }
 }
 

@@ -1,0 +1,33 @@
+// Tour d'horizon de webRu v0.1 : `cargo webru run examples/bases.wru`
+
+// Une fonction typée ; le résultat peut être absent, donc Option
+fn trouverPrix(array $catalogue, string $produit): Option<float> {
+    if !array_key_exists($produit, $catalogue) {
+        return None
+    }
+    return Some($catalogue[$produit])
+}
+
+// `or fail` choisit le message d'erreur, `catch` décide quoi en faire
+fn etiquette(array $catalogue, string $produit): string {
+    $prix = trouverPrix($catalogue, $produit) or fail "Produit inconnu : $produit"
+    return "$produit : $prix €"
+} catch $e {
+    return "[{$e['message']}]"
+}
+
+$catalogue = ['café' => 2.5, 'thé' => 3]
+$catalogue['chocolat'] = 3.8
+
+foreach ['café', 'chocolat', 'soda'] as $produit {
+    echo etiquette($catalogue, $produit), "\n"
+}
+
+// Valeur par défaut quand une clé manque
+$visites = []
+$visites['accueil'] = ($visites['accueil'] ?? 0) + 1
+echo "Visites de l'accueil : {$visites['accueil']}\n"
+
+// Une fonction est une valeur
+$crier = strtoupper(...)
+echo $crier("au revoir"), "\n"
